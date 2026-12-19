@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,25 +30,35 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,6 +81,8 @@ import com.example.data.FeedReelEntry
 import com.example.data.ReelItem
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.media.VideoPlayerSurface
+import com.example.media.rememberBase64Image
 import com.example.ui.components.CenteredLoading
 import com.example.ui.components.EmptyLuxuryState
 import com.example.ui.components.ErrorBanner
@@ -81,29 +95,39 @@ import com.example.ui.theme.ObsidianBg
 import com.example.ui.viewmodel.FriendSocialViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReelsScreen(
     vm: FriendSocialViewModel,
     myProfile: UserProfile,
-    onOpenCamera: () -> Unit
+    onOpenCamera: () -> Unit,
+    onOpenGallery: () -> Unit = onOpenCamera
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val reelsState by vm.reels.collectAsStateWithLifecycle()
     val activeCampaigns by vm.activeCampaigns.collectAsStateWithLifecycle()
     val appSettings by vm.appSettings.collectAsStateWithLifecycle()
+    val followingEdges by vm.followingEdges.collectAsStateWithLifecycle()
+    val activeUsers by vm.activeUsers.collectAsStateWithLifecycle()
 
     var commentsForReel by remember { mutableStateOf<ReelItem?>(null) }
     var reportForReel by remember { mutableStateOf<ReelItem?>(null) }
+    var deleteForReel by remember { mutableStateOf<ReelItem?>(null) }
+    var globalMuted by remember { mutableStateOf(false) }
+
+    val followingIds = remember(followingEdges) {
+        followingEdges.filter { it.status == "active" || it.status == "requested" }.map { it.targetId }.toSet()
+    }
+    val usersById = remember(activeUsers) { activeUsers.associateBy { it.userId } }
 
     when (val state = reelsState) {
         UiState.Loading -> CenteredLoading("Loading Reels…")
         is UiState.Error -> ErrorBanner(state.message, Modifier.padding(16.dp))
         is UiState.Success -> {
             val reels = state.data
-            // Interleave active Sponsored Campaigns clearly labeled between normal Reels
             val feedEntries = remember(reels, activeCampaigns) {
                 val reelById = reels.associateBy { it.id }
                 val list = mutableListOf<FeedReelEntry>()
@@ -150,12 +174,19 @@ fun ReelsScreen(
                     EmptyLuxuryState(
                         icon = Icons.Default.Movie,
                         title = "No Reels yet",
-                        description = "Record your first vertical Reel with our in-app CameraX studio.",
+                        description = "Record a real vertical Reel or upload directly from your phone Gallery.",
                         action = {
-                            Button(onClick = onOpenCamera, modifier = Modifier.testTag("reels_create_button")) {
-                                Icon(Icons.Default.CameraAlt, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Record Reel")
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(onClick = onOpenCamera, modifier = Modifier.testTag("reels_create_button")) {
+                                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Record")
+                                }
+                                OutlinedButton(onClick = onOpenGallery, modifier = Modifier.testTag("reels_gallery_button")) {
+                                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Gallery")
+                                }
                             }
                         }
                     )
@@ -172,13 +203,46 @@ fun ReelsScreen(
                 val entry = feedEntries[page]
                 val reel = entry.reel
                 val campaign = entry.sponsoredCampaign
-                var speedIndex by remember(reel.id) { mutableStateOf(1) }
+                val isCurrentPage = pagerState.currentPage == page
+                var speedIndex by remember(reel.id) { mutableIntStateOf(1) }
                 val speeds = listOf("0.5x", "1.0x", "1.5x", "2.0x")
+                val speedFloat = speeds[speedIndex].removeSuffix("x").toFloatOrNull() ?: 1.0f
                 var bookmarked by remember(reel.id) { mutableStateOf(false) }
                 var liked by remember(reel.id) { mutableStateOf(false) }
+                var paused by remember(reel.id) { mutableStateOf(false) }
                 var uniqueViewLogged by remember(campaign?.id) { mutableStateOf(false) }
+                var resolvedVideoSource by remember(reel.id, reel.videoUrl, reel.localVideoPath, reel.mediaChunkCount) {
+                    mutableStateOf<String?>(null)
+                }
+                var loadingVideo by remember(reel.id) { mutableStateOf(false) }
+                var videoReady by remember(reel.id) { mutableStateOf(false) }
 
-                // Qualified Unique View Tracker: waits configurable minWatchSeconds (default 3s)
+                val thumbBitmap = rememberBase64Image(reel.thumbnailBase64)
+                val creatorProfile = usersById[reel.authorId]
+                val isOwnReel = reel.authorId == myProfile.userId
+                val isFollowingCreator = reel.authorId in followingIds
+
+                // Resolve real video source: remote URL -> local file on uploader phone -> Firestore chunked MP4
+                LaunchedEffect(reel.id, reel.videoUrl, reel.localVideoPath, reel.mediaChunkCount, isCurrentPage) {
+                    if (!isCurrentPage && resolvedVideoSource != null) return@LaunchedEffect
+                    val remote = reel.videoUrl.trim()
+                    if (remote.startsWith("http://") || remote.startsWith("https://")) {
+                        resolvedVideoSource = remote
+                        return@LaunchedEffect
+                    }
+                    if (reel.localVideoPath.isNotBlank() && File(reel.localVideoPath).exists()) {
+                        resolvedVideoSource = reel.localVideoPath
+                        return@LaunchedEffect
+                    }
+                    if (reel.mediaChunkCount > 0L && isCurrentPage) {
+                        loadingVideo = true
+                        val file = vm.socialRepo.downloadReelVideoIfChunked(context, reel)
+                        resolvedVideoSource = file?.absolutePath
+                        loadingVideo = false
+                    }
+                }
+
+                // Qualified Unique View Tracker for Sponsored Reels
                 LaunchedEffect(pagerState.currentPage, campaign?.id) {
                     if (pagerState.currentPage == page && campaign != null && !uniqueViewLogged) {
                         val thresholdSec = appSettings.minWatchSeconds.coerceAtLeast(3L)
@@ -190,18 +254,58 @@ fun ReelsScreen(
                     }
                 }
 
+                val filterTint = when (reel.filterName) {
+                    "Golden" -> ChampagneGold.copy(alpha = 0.12f)
+                    "Noir" -> Color.Black.copy(alpha = 0.22f)
+                    "Sapphire" -> Color(0xFF1D4ED8).copy(alpha = 0.14f)
+                    else -> Color.Transparent
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(gradientForIndex(reel.accentIndex))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { paused = !paused }
                 ) {
-                    Image(
-                        painter = painterResource(R.drawable.img_reel_stage_1797664127404),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        alpha = 0.55f,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    // Base real thumbnail or fallback stage image while loading
+                    if (thumbBitmap != null) {
+                        Image(
+                            bitmap = thumbBitmap,
+                            contentDescription = reel.caption,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Image(
+                            painter = painterResource(R.drawable.img_reel_stage_1797664127404),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alpha = 0.55f,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    // REAL Video Playback Layer
+                    val src = resolvedVideoSource
+                    if (!src.isNullOrBlank() && isCurrentPage) {
+                        VideoPlayerSurface(
+                            source = src,
+                            playing = !paused && isCurrentPage,
+                            muted = globalMuted,
+                            speed = speedFloat,
+                            trimStartSec = reel.trimStartSec,
+                            trimEndSec = reel.trimEndSec,
+                            modifier = Modifier.fillMaxSize(),
+                            onReady = { videoReady = true },
+                            onError = { videoReady = false }
+                        )
+                    }
+
+                    // Filter & scrim overlays
+                    Box(modifier = Modifier.fillMaxSize().background(filterTint))
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -215,6 +319,25 @@ fun ReelsScreen(
                                 )
                             )
                     )
+
+                    if (loadingVideo && !videoReady) {
+                        CircularProgressIndicator(
+                            color = ChampagneGold,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.align(Alignment.Center).size(36.dp)
+                        )
+                    } else if (paused && !src.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(68.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "Paused", tint = Color.White, modifier = Modifier.size(40.dp))
+                        }
+                    }
 
                     // Top bar
                     Row(
@@ -230,8 +353,18 @@ fun ReelsScreen(
                             SponsoredBadge()
                         }
                         Spacer(Modifier.weight(1f))
-                        IconButton(onClick = onOpenCamera) {
-                            Icon(Icons.Default.CameraAlt, contentDescription = "Create Reel", tint = Color.White)
+                        IconButton(onClick = { globalMuted = !globalMuted }) {
+                            Icon(
+                                if (globalMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                contentDescription = "Mute or unmute",
+                                tint = Color.White
+                            )
+                        }
+                        IconButton(onClick = onOpenGallery, modifier = Modifier.testTag("reels_top_gallery_button")) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = "Upload from Gallery", tint = ChampagneGold)
+                        }
+                        IconButton(onClick = onOpenCamera, modifier = Modifier.testTag("reels_top_camera_button")) {
+                            Icon(Icons.Default.CameraAlt, contentDescription = "Record Reel", tint = Color.White)
                         }
                     }
 
@@ -257,7 +390,7 @@ fun ReelsScreen(
                             .align(Alignment.BottomEnd)
                             .padding(end = 10.dp, bottom = 28.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         IconButton(onClick = {
                             liked = !liked
@@ -307,8 +440,14 @@ fun ReelsScreen(
                             }
                         }
 
-                        IconButton(onClick = { reportForReel = reel }) {
-                            Icon(Icons.Default.Flag, contentDescription = "Report Reel", tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(22.dp))
+                        if (isOwnReel) {
+                            IconButton(onClick = { deleteForReel = reel }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete Reel", tint = CrimsonAlert, modifier = Modifier.size(22.dp))
+                            }
+                        } else {
+                            IconButton(onClick = { reportForReel = reel }) {
+                                Icon(Icons.Default.Flag, contentDescription = "Report Reel", tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(22.dp))
+                            }
                         }
                     }
 
@@ -321,7 +460,13 @@ fun ReelsScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            LuxuryAvatar(name = reel.authorName.ifBlank { reel.authorUsername }, size = 38.dp, ringActive = true)
+                            LuxuryAvatar(
+                                name = reel.authorName.ifBlank { reel.authorUsername },
+                                imageUrl = creatorProfile?.avatarUrl.orEmpty(),
+                                avatarBase64 = creatorProfile?.avatarBase64.orEmpty(),
+                                size = 38.dp,
+                                ringActive = true
+                            )
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 "@${reel.authorUsername}",
@@ -332,6 +477,27 @@ fun ReelsScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Icon(Icons.Default.Verified, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(16.dp))
                             }
+                            if (!isOwnReel && creatorProfile != null && !isFollowingCreator) {
+                                Spacer(Modifier.width(8.dp))
+                                Surface(
+                                    color = ChampagneGold.copy(alpha = 0.2f),
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, ChampagneGold),
+                                    modifier = Modifier.clickable {
+                                        scope.launch {
+                                            vm.socialRepo.followOrRequestUser(creatorProfile, myProfile)
+                                                .onSuccess { vm.emitMessage("Following @${creatorProfile.username}") }
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        "Follow",
+                                        color = ChampagneGold,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                         }
                         Text(reel.caption, style = MaterialTheme.typography.bodyLarge, color = Color.White, maxLines = 3)
                         if (reel.hashtags.isNotBlank()) {
@@ -341,7 +507,8 @@ fun ReelsScreen(
                             Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                "${reel.musicTrack.ifBlank { "Original Sound" }} • ${reel.filterName}",
+                                "${reel.musicTrack.ifBlank { "Original Sound" }} • ${reel.filterName}" +
+                                    if (src.isNullOrBlank()) " • No video file" else "",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color.White.copy(alpha = 0.85f)
                             )
@@ -378,6 +545,27 @@ fun ReelsScreen(
                         .onSuccess { vm.emitMessage("Reel reported for review") }
                     reportForReel = null
                 }
+            }
+        )
+    }
+
+    deleteForReel?.let { reel ->
+        AlertDialog(
+            onDismissRequest = { deleteForReel = null },
+            title = { Text("Delete Reel?") },
+            text = { Text("This will permanently remove your Reel from Friend Social.") },
+            confirmButton = {
+                Button(onClick = {
+                    scope.launch {
+                        vm.socialRepo.deleteReel(reel)
+                            .onSuccess { vm.emitMessage("Reel deleted") }
+                            .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to delete Reel") }
+                        deleteForReel = null
+                    }
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteForReel = null }) { Text("Cancel") }
             }
         )
     }

@@ -60,6 +60,7 @@ fun gradientForIndex(index: Long): Brush {
 fun LuxuryAvatar(
     name: String,
     imageUrl: String = "",
+    avatarBase64: String = "",
     size: Dp = 44.dp,
     ringActive: Boolean = false
 ) {
@@ -69,6 +70,8 @@ fun LuxuryAvatar(
         .take(2)
         .joinToString("") { it.take(1).uppercase() }
         .ifBlank { "F" }
+
+    val decodedAvatar = com.example.media.rememberBase64Image(avatarBase64)
 
     val borderBrush = if (ringActive) {
         Brush.sweepGradient(listOf(ChampagneGold, SapphireAccent, ChampagneGoldLight, ChampagneGold))
@@ -86,19 +89,30 @@ fun LuxuryAvatar(
             .background(MaterialTheme.colorScheme.secondaryContainer),
         contentAlignment = Alignment.Center
     ) {
-        if (imageUrl.isNotBlank()) {
-            AsyncImage(
-                model = imageUrl,
-                contentDescription = "$name avatar",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize().clip(CircleShape)
-            )
-        } else {
-            Text(
-                text = initials,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSecondaryContainer
-            )
+        when {
+            decodedAvatar != null -> {
+                androidx.compose.foundation.Image(
+                    bitmap = decodedAvatar,
+                    contentDescription = "$name avatar",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize().clip(CircleShape)
+                )
+            }
+            imageUrl.isNotBlank() -> {
+                AsyncImage(
+                    model = imageUrl,
+                    contentDescription = "$name avatar",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize().clip(CircleShape)
+                )
+            }
+            else -> {
+                Text(
+                    text = initials,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
         }
     }
 }

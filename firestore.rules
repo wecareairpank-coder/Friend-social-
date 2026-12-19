@@ -39,6 +39,7 @@ service cloud.firestore {
              data.accountStatus in ['active', 'suspended', 'banned', 'deactivated'] &&
              optStr(data, 'bio', 280) &&
              optStr(data, 'avatarUrl', 500) &&
+             optStr(data, 'avatarBase64', 180000) &&
              optStr(data, 'coverUrl', 500) &&
              (!('followersCount' in data) || (data.followersCount is int && data.followersCount >= 0)) &&
              (!('followingCount' in data) || (data.followingCount is int && data.followingCount >= 0)) &&
@@ -81,7 +82,8 @@ service cloud.firestore {
              data.authorUsername is string && data.authorUsername.size() >= 1 && data.authorUsername.size() <= 40 &&
              optStr(data, 'authorName', 80) &&
              data.caption is string && data.caption.size() >= 1 && data.caption.size() <= 1000 &&
-             optStr(data, 'mediaUrl', 500) &&
+             optStr(data, 'mediaUrl', 1000) &&
+             optStr(data, 'thumbnailBase64', 220000) &&
              (!('accentIndex' in data) || (data.accentIndex is int && data.accentIndex >= 0 && data.accentIndex <= 10)) &&
              (!('likesCount' in data) || (data.likesCount is int && data.likesCount >= 0)) &&
              (!('commentsCount' in data) || (data.commentsCount is int && data.commentsCount >= 0)) &&
@@ -98,7 +100,12 @@ service cloud.firestore {
              optStr(data, 'hashtags', 200) &&
              optStr(data, 'musicTrack', 120) &&
              optStr(data, 'filterName', 40) &&
-             optStr(data, 'videoUrl', 500) &&
+             optStr(data, 'videoUrl', 1000) &&
+             optStr(data, 'localVideoPath', 500) &&
+             optStr(data, 'thumbnailBase64', 220000) &&
+             (!('mediaChunkCount' in data) || (data.mediaChunkCount is int && data.mediaChunkCount >= 0 && data.mediaChunkCount <= 20)) &&
+             (!('trimStartSec' in data) || (data.trimStartSec is int && data.trimStartSec >= 0 && data.trimStartSec <= 180)) &&
+             (!('trimEndSec' in data) || (data.trimEndSec is int && data.trimEndSec >= 0 && data.trimEndSec <= 180)) &&
              optStr(data, 'overlayText', 120) &&
              optStr(data, 'speedLabel', 16) &&
              (!('durationSec' in data) || (data.durationSec is int && data.durationSec >= 1 && data.durationSec <= 180)) &&
@@ -119,6 +126,7 @@ service cloud.firestore {
              optStr(data, 'authorName', 80) &&
              data.kind in ['text', 'photo', 'video'] &&
              optStr(data, 'contentText', 300) &&
+             optStr(data, 'thumbnailBase64', 220000) &&
              optStr(data, 'privacy', 20) &&
              (!('accentIndex' in data) || (data.accentIndex is int && data.accentIndex >= 0 && data.accentIndex <= 10)) &&
              (!('viewsCount' in data) || (data.viewsCount is int && data.viewsCount >= 0)) &&
@@ -128,11 +136,13 @@ service cloud.firestore {
     }
 
     function isValidChatThread(data) {
-      return data.memberUids is list && data.memberUids.size() == 2 &&
+      return data.memberUids is list && data.memberUids.size() >= 2 && data.memberUids.size() <= 50 &&
              data.memberUids[0] is string && data.memberUids[1] is string &&
-             data.memberUids[0] != data.memberUids[1] &&
              data.lastMessage is string && data.lastMessage.size() <= 500 &&
              optStr(data, 'lastSenderId', 128) &&
+             optStr(data, 'groupName', 80) &&
+             optStr(data, 'groupAdminId', 128) &&
+             (!('isGroup' in data) || data.isGroup is bool) &&
              (!('memberNames' in data) || data.memberNames is map) &&
              (!('memberUsernames' in data) || data.memberUsernames is map) &&
              isValidTimestamp(data.createdAt) &&
@@ -141,12 +151,14 @@ service cloud.firestore {
 
     function isValidChatMessage(data) {
       return data.chatId is string && isValidId(data.chatId) &&
-             data.memberUids is list && data.memberUids.size() == 2 &&
+             data.memberUids is list && data.memberUids.size() >= 2 && data.memberUids.size() <= 50 &&
              data.memberUids[0] is string &&
              data.senderId is string && isValidId(data.senderId) &&
+             optStr(data, 'senderName', 80) &&
              data.kind in ['text', 'voice', 'photo', 'video', 'document', 'emoji'] &&
              data.body is string && data.body.size() >= 1 && data.body.size() <= 1500 &&
              optStr(data, 'replyPreview', 200) &&
+             optStr(data, 'thumbnailBase64', 220000) &&
              (!('forwarded' in data) || data.forwarded is bool) &&
              (!('seen' in data) || data.seen is bool) &&
              (!('deleted' in data) || data.deleted is bool) &&
@@ -263,7 +275,7 @@ service cloud.firestore {
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
           incoming().verified == existing().verified &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['username', 'firstName', 'lastName', 'bio', 'avatarUrl', 'coverUrl', 'accountPrivacy', 'accountStatus', 'online', 'lastSeenAt', 'reelsCount', 'followingCount', 'updatedAt'])) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['username', 'firstName', 'lastName', 'bio', 'avatarUrl', 'avatarBase64', 'coverUrl', 'accountPrivacy', 'accountStatus', 'online', 'lastSeenAt', 'reelsCount', 'followingCount', 'updatedAt'])) ||
         (isSignedIn() &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
@@ -399,6 +411,16 @@ service cloud.firestore {
                          isValidTimestamp(incoming().createdAt);
         allow delete: if isValidId(commentId) && isSignedIn() && (existing().authorId == request.auth.uid || isAdmin());
       }
+
+      match /chunks/{chunkId} {
+        allow get, list: if isSignedIn();
+        allow create: if isValidId(chunkId) && isSignedIn() &&
+                         incoming().authorId == request.auth.uid &&
+                         incoming().index is int && incoming().index >= 0 && incoming().index < 20 &&
+                         incoming().data is string && incoming().data.size() >= 1 && incoming().data.size() <= 680000 &&
+                         isValidTimestamp(incoming().createdAt);
+        allow delete: if isSignedIn() && (existing().authorId == request.auth.uid || isAdmin());
+      }
     }
 
     match /statuses/{statusId} {
@@ -437,10 +459,15 @@ service cloud.firestore {
       allow update: if isValidId(chatId) && isSignedIn() &&
                        request.auth.uid in existing().memberUids &&
                        isValidChatThread(incoming()) &&
-                       incoming().memberUids == existing().memberUids &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderId', 'memberNames', 'memberUsernames', 'updatedAt']);
-      allow delete: if isValidId(chatId) && isAdmin();
+                       incoming().createdAt == existing().createdAt && (
+                         (incoming().memberUids == existing().memberUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderId', 'memberNames', 'memberUsernames', 'groupName', 'updatedAt'])) ||
+                         (('isGroup' in existing()) && existing().isGroup == true &&
+                          existing().groupAdminId == request.auth.uid &&
+                          request.auth.uid in incoming().memberUids &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'memberUsernames', 'groupName', 'lastMessage', 'lastSenderId', 'updatedAt']))
+                       );
+      allow delete: if isValidId(chatId) && (isAdmin() || (('isGroup' in existing()) && existing().isGroup == true && existing().groupAdminId == request.auth.uid));
 
       match /messages/{messageId} {
         allow get, list: if isSignedIn() && request.auth.uid in resource.data.memberUids;

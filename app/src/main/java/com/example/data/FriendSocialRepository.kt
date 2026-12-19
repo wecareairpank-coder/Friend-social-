@@ -1,5 +1,8 @@
 package com.example.data
 
+import android.content.Context
+import android.util.Base64
+import com.example.media.MediaLimits
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.auth
@@ -9,9 +12,13 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
 
 class FriendSocialRepository(private val db: FirebaseFirestore) {
 
@@ -145,7 +152,8 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
         firstName: String,
         lastName: String,
         bio: String,
-        privacy: String
+        privacy: String,
+        avatarBase64: String? = null
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         val newUsername = normalizeUsername(newUsernameRaw)
@@ -153,10 +161,22 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
             require(newUsername.length in 3..24) { "Username must be 3-24 characters (a-z, 0-9, _)." }
             require(firstName.trim().isNotEmpty()) { "First name is required." }
 
+            val updates = mutableMapOf<String, Any>(
+                "firstName" to firstName.trim().take(40),
+                "lastName" to lastName.trim().take(40),
+                "bio" to bio.trim().take(280),
+                "accountPrivacy" to if (privacy == "private") "private" else "public",
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (avatarBase64 != null) {
+                updates["avatarBase64"] = avatarBase64.take(MediaLimits.MAX_AVATAR_BASE64_LEN)
+            }
+
             val userRef = db.collection("users").document(uid)
             if (newUsername != currentProfile.username) {
                 val newRef = db.collection("usernames").document(newUsername)
                 val oldRef = db.collection("usernames").document(currentProfile.username)
+                updates["username"] = newUsername
                 db.runTransaction { tx ->
                     val existing = tx.get(newRef)
                     if (existing.exists() && existing.getString("userId") != uid) {
@@ -171,28 +191,10 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                         )
                     )
                     if (currentProfile.username.isNotBlank()) tx.delete(oldRef)
-                    tx.update(
-                        userRef,
-                        mapOf(
-                            "username" to newUsername,
-                            "firstName" to firstName.trim().take(40),
-                            "lastName" to lastName.trim().take(40),
-                            "bio" to bio.trim().take(280),
-                            "accountPrivacy" to if (privacy == "private") "private" else "public",
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
+                    tx.update(userRef, updates)
                 }.await()
             } else {
-                userRef.update(
-                    mapOf(
-                        "firstName" to firstName.trim().take(40),
-                        "lastName" to lastName.trim().take(40),
-                        "bio" to bio.trim().take(280),
-                        "accountPrivacy" to if (privacy == "private") "private" else "public",
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                userRef.update(updates).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -359,6 +361,19 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun rejectFollowRequest(edge: FollowEdge): Result<Unit> {
+        return try {
+            requireUserId()
+            db.collection("follows").document(edge.id).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "follows/${edge.id}")
+            Result.failure(e)
+        }
+    }
+
     fun observeBlockedIds(userId: String): Flow<Set<String>> =
         db.collection("users").document(userId).collection("blocked").snapshots()
             .map { snap -> snap.documents.map { it.id }.toSet() }
@@ -401,7 +416,13 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                     .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
             }
 
-    suspend fun createPost(author: UserProfile, caption: String, accentIndex: Long): Result<Unit> {
+    suspend fun createPost(
+        author: UserProfile,
+        caption: String,
+        accentIndex: Long,
+        thumbnailBase64: String = "",
+        mediaUrl: String = ""
+    ): Result<Unit> {
         val uid = requireUserId()
         return try {
             require(caption.trim().isNotEmpty()) { "Write something before sharing." }
@@ -412,7 +433,8 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                     "authorUsername" to author.username,
                     "authorName" to author.fullName,
                     "caption" to caption.trim().take(1000),
-                    "mediaUrl" to "",
+                    "mediaUrl" to mediaUrl.trim().take(1000),
+                    "thumbnailBase64" to thumbnailBase64.take(210_000),
                     "accentIndex" to accentIndex.coerceIn(0L, 10L),
                     "likesCount" to 0L,
                     "commentsCount" to 0L,
@@ -426,6 +448,19 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, "posts")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePost(postId: String): Result<Unit> {
+        return try {
+            requireUserId()
+            db.collection("posts").document(postId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "posts/$postId")
             Result.failure(e)
         }
     }
@@ -467,12 +502,43 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
         overlayText: String,
         speedLabel: String,
         durationSec: Long,
-        accentIndex: Long
+        accentIndex: Long,
+        videoUrl: String = "",
+        localVideoPath: String = "",
+        thumbnailBase64: String = "",
+        trimStartSec: Long = 0L,
+        trimEndSec: Long = 0L,
+        videoFile: File? = null,
+        onUploadProgress: (Float) -> Unit = {}
     ): Result<String> {
         val uid = requireUserId()
         return try {
             require(caption.trim().isNotEmpty()) { "Add a caption before publishing your Reel." }
             val ref = db.collection("reels").document()
+
+            // Upload real MP4 bytes in safe Firestore chunks when file fits cross-device sync cap
+            var chunkCount = 0L
+            if (videoFile != null && videoFile.exists() && videoFile.length() in 1L..MediaLimits.MAX_SYNC_VIDEO_BYTES.toLong()) {
+                val bytes = withContext(Dispatchers.IO) { videoFile.readBytes() }
+                val totalChunks = ((bytes.size + MediaLimits.CHUNK_RAW_BYTES - 1) / MediaLimits.CHUNK_RAW_BYTES)
+                    .coerceAtMost(MediaLimits.MAX_CHUNKS)
+                for (i in 0 until totalChunks) {
+                    val start = i * MediaLimits.CHUNK_RAW_BYTES
+                    val end = minOf(bytes.size, start + MediaLimits.CHUNK_RAW_BYTES)
+                    val encoded = Base64.encodeToString(bytes.copyOfRange(start, end), Base64.NO_WRAP)
+                    ref.collection("chunks").document("chunk_${i.toString().padStart(2, '0')}").set(
+                        mapOf(
+                            "authorId" to uid,
+                            "index" to i,
+                            "data" to encoded,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                    onUploadProgress((i + 1).toFloat() / totalChunks.toFloat())
+                }
+                chunkCount = totalChunks.toLong()
+            }
+
             val batch = db.batch()
             batch.set(
                 ref,
@@ -484,7 +550,12 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                     "hashtags" to hashtags.trim().take(200),
                     "musicTrack" to musicTrack.trim().take(120),
                     "filterName" to filterName.take(40),
-                    "videoUrl" to "",
+                    "videoUrl" to videoUrl.trim().take(1000),
+                    "localVideoPath" to localVideoPath.take(500),
+                    "thumbnailBase64" to thumbnailBase64.take(210_000),
+                    "mediaChunkCount" to chunkCount,
+                    "trimStartSec" to trimStartSec.coerceIn(0L, 180L),
+                    "trimEndSec" to trimEndSec.coerceIn(0L, 180L),
                     "overlayText" to overlayText.trim().take(120),
                     "speedLabel" to speedLabel.take(16),
                     "durationSec" to durationSec.coerceIn(1L, 180L),
@@ -509,6 +580,52 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, "reels")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun downloadReelVideoIfChunked(context: Context, reel: ReelItem): File? {
+        if (reel.mediaChunkCount <= 0L) return null
+        val cacheDir = File(context.cacheDir, "reels").apply { mkdirs() }
+        val cachedFile = File(cacheDir, "${reel.id}.mp4")
+        if (cachedFile.exists() && cachedFile.length() > 0L) return cachedFile
+        return try {
+            val snap = db.collection("reels").document(reel.id).collection("chunks").get().await()
+            val sorted = snap.documents.sortedBy { it.getLong("index") ?: 0L }
+            if (sorted.isEmpty()) return null
+            withContext(Dispatchers.IO) {
+                FileOutputStream(cachedFile).use { out ->
+                    for (doc in sorted) {
+                        val b64 = doc.getString("data") ?: continue
+                        out.write(Base64.decode(b64, Base64.NO_WRAP))
+                    }
+                }
+            }
+            if (cachedFile.exists() && cachedFile.length() > 0L) cachedFile else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun deleteReel(reel: ReelItem): Result<Unit> {
+        val uid = requireUserId()
+        return try {
+            val batch = db.batch()
+            batch.delete(db.collection("reels").document(reel.id))
+            if (reel.authorId == uid) {
+                batch.update(
+                    db.collection("users").document(uid),
+                    mapOf("reelsCount" to FieldValue.increment(-1L), "updatedAt" to FieldValue.serverTimestamp())
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "reels/${reel.id}")
             Result.failure(e)
         }
     }
@@ -610,7 +727,14 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                     .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
             }
 
-    suspend fun createStatus(author: UserProfile, kind: String, text: String, accentIndex: Long, privacy: String): Result<Unit> {
+    suspend fun createStatus(
+        author: UserProfile,
+        kind: String,
+        text: String,
+        accentIndex: Long,
+        privacy: String,
+        thumbnailBase64: String = ""
+    ): Result<Unit> {
         val uid = requireUserId()
         return try {
             val expires = System.currentTimeMillis() + 86_400_000L
@@ -621,6 +745,7 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                     "authorName" to author.fullName,
                     "kind" to if (kind in setOf("text", "photo", "video")) kind else "text",
                     "contentText" to text.trim().take(300),
+                    "thumbnailBase64" to thumbnailBase64.take(210_000),
                     "accentIndex" to accentIndex.coerceIn(0L, 10L),
                     "privacy" to privacy,
                     "viewsCount" to 0L,
@@ -729,13 +854,121 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    suspend fun createGroupChat(
+        me: UserProfile,
+        groupName: String,
+        selectedMembers: List<UserProfile>
+    ): Result<String> {
+        val uid = requireUserId()
+        return try {
+            val cleanName = groupName.trim().take(80)
+            require(cleanName.length >= 2) { "Enter a group name (at least 2 characters)." }
+            val distinctMembers = selectedMembers.filter { it.userId != uid }.distinctBy { it.userId }.take(49)
+            require(distinctMembers.isNotEmpty()) { "Select at least 1 member for the group." }
+
+            val allMembers = listOf(me) + distinctMembers
+            val memberUids = allMembers.map { it.userId }
+            val memberNames = allMembers.associate { it.userId to it.fullName }
+            val memberUsernames = allMembers.associate { it.userId to it.username }
+
+            val ref = db.collection("chats").document()
+            ref.set(
+                mapOf(
+                    "memberUids" to memberUids,
+                    "memberNames" to memberNames,
+                    "memberUsernames" to memberUsernames,
+                    "isGroup" to true,
+                    "groupName" to cleanName,
+                    "groupAdminId" to uid,
+                    "lastMessage" to "${me.firstName.ifBlank { me.username }} created group \"$cleanName\"",
+                    "lastSenderId" to uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            distinctMembers.take(10).forEach { member ->
+                sendNotification(
+                    member.userId,
+                    me,
+                    "group",
+                    "Added to Group",
+                    "${me.fullName} added you to \"$cleanName\""
+                )
+            }
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "chats/group")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addMembersToGroup(
+        chat: ChatThread,
+        me: UserProfile,
+        newMembers: List<UserProfile>
+    ): Result<Unit> {
+        val uid = requireUserId()
+        return try {
+            require(chat.isGroup && chat.groupAdminId == uid) { "Only the group admin can add members." }
+            val mergedUids = (chat.memberUids + newMembers.map { it.userId }).distinct().take(50)
+            val mergedNames = chat.memberNames.toMutableMap()
+            val mergedUsernames = chat.memberUsernames.toMutableMap()
+            newMembers.forEach {
+                mergedNames[it.userId] = it.fullName
+                mergedUsernames[it.userId] = it.username
+            }
+            db.collection("chats").document(chat.id).update(
+                mapOf(
+                    "memberUids" to mergedUids,
+                    "memberNames" to mergedNames,
+                    "memberUsernames" to mergedUsernames,
+                    "lastMessage" to "${me.firstName.ifBlank { me.username }} added ${newMembers.size} member(s)",
+                    "lastSenderId" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "chats/${chat.id}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun renameGroup(chat: ChatThread, newName: String): Result<Unit> {
+        val uid = requireUserId()
+        return try {
+            val clean = newName.trim().take(80)
+            require(clean.length >= 2) { "Group name must be at least 2 characters." }
+            db.collection("chats").document(chat.id).update(
+                mapOf(
+                    "groupName" to clean,
+                    "lastMessage" to "Group renamed to \"$clean\"",
+                    "lastSenderId" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "chats/${chat.id}")
+            Result.failure(e)
+        }
+    }
+
     suspend fun sendMessage(
         chat: ChatThread,
         me: UserProfile,
         body: String,
         kind: String = "text",
         replyPreview: String = "",
-        forwarded: Boolean = false
+        forwarded: Boolean = false,
+        thumbnailBase64: String = ""
     ): Result<Unit> {
         val uid = requireUserId()
         return try {
@@ -749,9 +982,11 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                     "chatId" to chat.id,
                     "memberUids" to chat.memberUids,
                     "senderId" to uid,
+                    "senderName" to me.fullName.take(80),
                     "kind" to kind,
                     "body" to trimmed.take(1500),
                     "replyPreview" to replyPreview.take(200),
+                    "thumbnailBase64" to thumbnailBase64.take(210_000),
                     "forwarded" to forwarded,
                     "seen" to false,
                     "deleted" to false,
@@ -761,15 +996,20 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
             batch.update(
                 db.collection("chats").document(chat.id),
                 mapOf(
-                    "lastMessage" to trimmed.take(120),
+                    "lastMessage" to if (chat.isGroup) "${me.firstName.ifBlank { me.username }}: ${trimmed.take(100)}" else trimmed.take(120),
                     "lastSenderId" to uid,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
             batch.commit().await()
-            val recipientId = chat.memberUids.firstOrNull { it != uid }
-            if (recipientId != null) {
-                sendNotification(recipientId, me, "message", "New Message", "${me.fullName}: ${trimmed.take(70)}")
+            chat.memberUids.filter { it != uid }.take(10).forEach { recipientId ->
+                sendNotification(
+                    recipientId,
+                    me,
+                    if (chat.isGroup) "group_message" else "message",
+                    if (chat.isGroup) chat.groupName.ifBlank { "Group Message" } else "New Message",
+                    "${me.fullName}: ${trimmed.take(70)}"
+                )
             }
             Result.success(Unit)
         } catch (e: CancellationException) {

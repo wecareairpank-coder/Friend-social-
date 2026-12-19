@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
@@ -27,12 +32,21 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,6 +58,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,10 +69,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChatMessage
 import com.example.data.ChatThread
 import com.example.data.UserProfile
+import com.example.media.compressImageUriToBase64
+import com.example.media.rememberBase64Image
 import com.example.ui.components.EmptyLuxuryState
 import com.example.ui.components.LuxuryAvatar
 import com.example.ui.components.ScreenBackHeader
 import com.example.ui.components.formatRelativeTime
+import com.example.ui.theme.ChampagneGold
 import com.example.ui.viewmodel.FriendSocialViewModel
 import kotlinx.coroutines.launch
 
@@ -69,8 +89,10 @@ fun MessagesScreen(
 ) {
     val chats by vm.chats.collectAsStateWithLifecycle()
     val users by vm.activeUsers.collectAsStateWithLifecycle()
+    val blockedIds by vm.blockedIds.collectAsStateWithLifecycle()
     var activeChatId by remember(initialChatId) { mutableStateOf(initialChatId) }
     var searchQuery by remember { mutableStateOf("") }
+    var showCreateGroupSheet by remember { mutableStateOf(false) }
 
     val activeChat = chats.firstOrNull { it.id == activeChatId }
 
@@ -79,7 +101,8 @@ fun MessagesScreen(
             vm = vm,
             chat = activeChat,
             myProfile = myProfile,
-            otherProfile = users.firstOrNull { it.userId != myProfile.userId && it.userId in activeChat.memberUids },
+            allUsers = users.filter { it.userId !in blockedIds },
+            otherProfile = if (activeChat.isGroup) null else users.firstOrNull { it.userId != myProfile.userId && it.userId in activeChat.memberUids },
             onBack = { activeChatId = null },
             onStartCall = onStartCall
         )
@@ -93,26 +116,57 @@ fun MessagesScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        ScreenBackHeader(title = "Messages", subtitle = "Real-time encrypted chat sync", onBack = onBack)
-
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text("Search conversations…") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+        ScreenBackHeader(
+            title = "Messages",
+            subtitle = "Real-time 1-to-1 & Group chat",
+            onBack = onBack,
+            actions = {
+                IconButton(
+                    onClick = { showCreateGroupSheet = true },
+                    modifier = Modifier.testTag("create_group_button")
+                ) {
+                    Icon(Icons.Default.GroupAdd, contentDescription = "Create Group", tint = ChampagneGold)
+                }
+            }
         )
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search chats or groups…") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+                onClick = { showCreateGroupSheet = true },
+                modifier = Modifier.height(52.dp).testTag("messages_new_group_button")
+            ) {
+                Icon(Icons.Default.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Group")
+            }
+        }
         Spacer(Modifier.height(10.dp))
 
         val filtered = remember(chats, searchQuery, myProfile.userId) {
             val q = searchQuery.trim().lowercase()
             chats.filter { c ->
+                val title = if (c.isGroup) {
+                    c.groupName
+                } else {
+                    val otherId = c.memberUids.firstOrNull { it != myProfile.userId } ?: ""
+                    c.memberNames[otherId] ?: ""
+                }
                 val otherId = c.memberUids.firstOrNull { it != myProfile.userId } ?: ""
-                val name = c.memberNames[otherId] ?: ""
                 val handle = c.memberUsernames[otherId] ?: ""
-                q.isBlank() || name.lowercase().contains(q) || handle.lowercase().contains(q) || c.lastMessage.lowercase().contains(q)
+                q.isBlank() || title.lowercase().contains(q) || handle.lowercase().contains(q) || c.lastMessage.lowercase().contains(q)
             }
         }
 
@@ -120,7 +174,14 @@ fun MessagesScreen(
             EmptyLuxuryState(
                 icon = Icons.Default.ChatBubbleOutline,
                 title = "No conversations yet",
-                description = "Visit Search to message a creator or start a voice or video call."
+                description = "Start a group chat right here or visit Search to message a creator.",
+                action = {
+                    Button(onClick = { showCreateGroupSheet = true }) {
+                        Icon(Icons.Default.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Create Group Chat")
+                    }
+                }
             )
         } else {
             LazyColumn(
@@ -128,9 +189,19 @@ fun MessagesScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filtered, key = { it.id }) { thread ->
+                    val isGroup = thread.isGroup
                     val otherId = thread.memberUids.firstOrNull { it != myProfile.userId } ?: ""
-                    val otherName = thread.memberNames[otherId] ?: "Friend Social Member"
-                    val otherHandle = thread.memberUsernames[otherId] ?: ""
+                    val title = if (isGroup) {
+                        thread.groupName.ifBlank { "Group Chat" }
+                    } else {
+                        thread.memberNames[otherId] ?: "Friend Social Member"
+                    }
+                    val subtitle = if (isGroup) {
+                        "${thread.memberUids.size} members"
+                    } else {
+                        val h = thread.memberUsernames[otherId] ?: ""
+                        if (h.isNotBlank()) "@$h" else ""
+                    }
 
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
@@ -144,12 +215,30 @@ fun MessagesScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            LuxuryAvatar(name = otherName, size = 48.dp)
+                            if (isGroup) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Group, contentDescription = "Group", tint = MaterialTheme.colorScheme.primary)
+                                }
+                            } else {
+                                val u = users.firstOrNull { it.userId == otherId }
+                                LuxuryAvatar(
+                                    name = title,
+                                    imageUrl = u?.avatarUrl.orEmpty(),
+                                    avatarBase64 = u?.avatarBase64.orEmpty(),
+                                    size = 48.dp
+                                )
+                            }
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(otherName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (otherHandle.isNotBlank()) {
-                                    Text("@$otherHandle", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (subtitle.isNotBlank()) {
+                                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 }
                                 Text(
                                     thread.lastMessage,
@@ -170,27 +259,167 @@ fun MessagesScreen(
             }
         }
     }
+
+    if (showCreateGroupSheet) {
+        CreateGroupSheet(
+            vm = vm,
+            myProfile = myProfile,
+            availableUsers = users.filter { it.userId != myProfile.userId && it.userId !in blockedIds },
+            onDismiss = { showCreateGroupSheet = false },
+            onCreated = { newChatId ->
+                showCreateGroupSheet = false
+                activeChatId = newChatId
+            }
+        )
+    }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CreateGroupSheet(
+    vm: FriendSocialViewModel,
+    myProfile: UserProfile,
+    availableUsers: List<UserProfile>,
+    onDismiss: () -> Unit,
+    onCreated: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var groupName by remember { mutableStateOf("") }
+    var selectedIds by remember { mutableStateOf(setOf<String>()) }
+    var creating by remember { mutableStateOf(false) }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Create Group Chat", style = MaterialTheme.typography.headlineSmall)
+            OutlinedTextField(
+                value = groupName,
+                onValueChange = { groupName = it.take(80) },
+                label = { Text("Group Name") },
+                placeholder = { Text("e.g. Weekend Squad") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("group_name_input")
+            )
+            Text("Select Members (${selectedIds.size} selected)", style = MaterialTheme.typography.titleMedium)
+
+            if (availableUsers.isEmpty()) {
+                Text(
+                    "No other registered users found yet. Invite friends to join Friend Social first.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.height(240.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(availableUsers, key = { it.userId }) { user ->
+                        val checked = user.userId in selectedIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    selectedIds = if (checked) selectedIds - user.userId else selectedIds + user.userId
+                                }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = {
+                                    selectedIds = if (it) selectedIds + user.userId else selectedIds - user.userId
+                                }
+                            )
+                            LuxuryAvatar(name = user.fullName, imageUrl = user.avatarUrl, avatarBase64 = user.avatarBase64, size = 36.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(user.fullName, style = MaterialTheme.typography.titleSmall)
+                                Text("@${user.username}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    val chosen = availableUsers.filter { it.userId in selectedIds }
+                    creating = true
+                    scope.launch {
+                        vm.socialRepo.createGroupChat(myProfile, groupName, chosen)
+                            .onSuccess { chatId ->
+                                creating = false
+                                vm.emitMessage("Group \"$groupName\" created!")
+                                onCreated(chatId)
+                            }
+                            .onFailure {
+                                creating = false
+                                vm.emitMessage(it.localizedMessage ?: "Failed to create group")
+                            }
+                    }
+                },
+                enabled = !creating && groupName.trim().length >= 2 && selectedIds.isNotEmpty(),
+                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("confirm_create_group_button")
+            ) {
+                Text(if (creating) "Creating…" else "Create Group")
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatConversationScreen(
     vm: FriendSocialViewModel,
     chat: ChatThread,
     myProfile: UserProfile,
+    allUsers: List<UserProfile>,
     otherProfile: UserProfile?,
     onBack: () -> Unit,
     onStartCall: (UserProfile, String) -> Unit
 ) {
     BackHandler { onBack() }
 
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val otherId = chat.memberUids.firstOrNull { it != myProfile.userId } ?: ""
-    val otherName = otherProfile?.fullName ?: chat.memberNames[otherId] ?: "Member"
+    val headerTitle = if (chat.isGroup) chat.groupName.ifBlank { "Group Chat" } else (otherProfile?.fullName ?: chat.memberNames[otherId] ?: "Member")
+    val headerSubtitle = if (chat.isGroup) {
+        "${chat.memberUids.size} members • Group"
+    } else {
+        if (otherProfile?.online == true) "Online now" else "@${chat.memberUsernames[otherId] ?: ""}"
+    }
     val messages by remember(chat.id) { vm.socialRepo.observeMessages(chat.id, myProfile.userId) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
 
     var draft by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var showGroupInfo by remember { mutableStateOf(false) }
+
+    val photoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val b64 = compressImageUriToBase64(context, uri, maxDim = 640)
+                    vm.socialRepo.sendMessage(
+                        chat = chat,
+                        me = myProfile,
+                        body = "Shared a photo",
+                        kind = "photo",
+                        thumbnailBase64 = b64
+                    ).onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to send photo") }
+                } catch (e: Exception) {
+                    vm.emitMessage(e.localizedMessage ?: "Could not load photo")
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -199,11 +428,15 @@ private fun ChatConversationScreen(
             .imePadding()
     ) {
         ScreenBackHeader(
-            title = otherName,
-            subtitle = if (otherProfile?.online == true) "Online now" else "@${chat.memberUsernames[otherId] ?: ""}",
+            title = headerTitle,
+            subtitle = headerSubtitle,
             onBack = onBack,
             actions = {
-                if (otherProfile != null) {
+                if (chat.isGroup) {
+                    IconButton(onClick = { showGroupInfo = true }) {
+                        Icon(Icons.Default.Group, contentDescription = "Group Info")
+                    }
+                } else if (otherProfile != null) {
                     IconButton(onClick = { onStartCall(otherProfile, "voice") }) {
                         Icon(Icons.Default.Call, contentDescription = "Voice Call")
                     }
@@ -221,6 +454,9 @@ private fun ChatConversationScreen(
         ) {
             items(messages, key = { it.id }) { msg ->
                 val isMine = msg.senderId == myProfile.userId
+                val msgImage = rememberBase64Image(msg.thumbnailBase64)
+                val senderLabel = msg.senderName.ifBlank { chat.memberNames[msg.senderId] ?: "Member" }
+
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = if (isMine) Alignment.CenterEnd else Alignment.CenterStart) {
                     Surface(
                         color = if (isMine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
@@ -234,6 +470,13 @@ private fun ChatConversationScreen(
                         modifier = Modifier.widthIn(max = 280.dp)
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            if (chat.isGroup && !isMine) {
+                                Text(
+                                    senderLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = ChampagneGold
+                                )
+                            }
                             if (msg.replyPreview.isNotBlank()) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.background.copy(alpha = 0.2f),
@@ -248,6 +491,18 @@ private fun ChatConversationScreen(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
+                            }
+                            if (msgImage != null && !msg.deleted) {
+                                Image(
+                                    bitmap = msgImage,
+                                    contentDescription = "Shared photo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(170.dp)
+                                        .padding(bottom = 6.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                )
                             }
                             Text(msg.body, style = MaterialTheme.typography.bodyMedium)
                             Spacer(Modifier.height(2.dp))
@@ -307,9 +562,14 @@ private fun ChatConversationScreen(
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(onClick = {
+                photoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }) {
+                Icon(Icons.Default.PhotoLibrary, contentDescription = "Send photo", tint = MaterialTheme.colorScheme.primary)
+            }
             IconButton(onClick = {
                 scope.launch {
                     vm.socialRepo.sendMessage(chat, myProfile, "Voice note recorded", kind = "voice")
@@ -337,6 +597,82 @@ private fun ChatConversationScreen(
                 }
             }, modifier = Modifier.testTag("chat_send_button")) {
                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message", tint = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+
+    if (showGroupInfo && chat.isGroup) {
+        val isAdmin = chat.groupAdminId == myProfile.userId
+        var renameText by remember(chat.groupName) { mutableStateOf(chat.groupName) }
+        val nonMembers = allUsers.filter { it.userId !in chat.memberUids }
+
+        ModalBottomSheet(onDismissRequest = { showGroupInfo = false }) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("Group Info (${chat.memberUids.size} members)", style = MaterialTheme.typography.headlineSmall)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = renameText,
+                        onValueChange = { renameText = it.take(80) },
+                        label = { Text("Group Name") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                vm.socialRepo.renameGroup(chat, renameText)
+                                    .onSuccess { vm.emitMessage("Group renamed") }
+                                    .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to rename") }
+                            }
+                        },
+                        enabled = renameText.trim().length >= 2 && renameText.trim() != chat.groupName
+                    ) { Text("Save") }
+                }
+
+                Text("Members", style = MaterialTheme.typography.titleMedium)
+                LazyColumn(modifier = Modifier.height(160.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(chat.memberUids, key = { it }) { uid ->
+                        val name = chat.memberNames[uid] ?: "Member"
+                        val handle = chat.memberUsernames[uid] ?: ""
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            LuxuryAvatar(name = name, size = 34.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(name, style = MaterialTheme.typography.titleSmall)
+                                if (handle.isNotBlank()) Text("@$handle", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (uid == chat.groupAdminId) {
+                                Text("Admin", style = MaterialTheme.typography.labelSmall, color = ChampagneGold)
+                            }
+                        }
+                    }
+                }
+
+                if (isAdmin && nonMembers.isNotEmpty()) {
+                    Text("Add Member", style = MaterialTheme.typography.titleMedium)
+                    LazyColumn(modifier = Modifier.height(120.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(nonMembers, key = { it.userId }) { u ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("${u.fullName} (@${u.username})", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                IconButton(onClick = {
+                                    scope.launch {
+                                        vm.socialRepo.addMembersToGroup(chat, myProfile, listOf(u))
+                                            .onSuccess { vm.emitMessage("Added @${u.username}") }
+                                    }
+                                }) {
+                                    Icon(Icons.Default.PersonAdd, contentDescription = "Add member", tint = ChampagneGold)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
             }
         }
     }

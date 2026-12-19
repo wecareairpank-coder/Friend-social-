@@ -125,7 +125,13 @@ fun SearchScreen(
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                LuxuryAvatar(name = user.fullName, imageUrl = user.avatarUrl, size = 48.dp, ringActive = user.verified)
+                                LuxuryAvatar(
+                                    name = user.fullName,
+                                    imageUrl = user.avatarUrl,
+                                    avatarBase64 = user.avatarBase64,
+                                    size = 48.dp,
+                                    ringActive = user.verified
+                                )
                                 Spacer(Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {

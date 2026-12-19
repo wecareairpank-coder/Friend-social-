@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -34,6 +38,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -61,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +82,8 @@ import com.example.data.PostItem
 import com.example.data.StatusStory
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.media.compressImageUriToBase64
+import com.example.media.rememberBase64Image
 import com.example.ui.components.CenteredLoading
 import com.example.ui.components.EmptyLuxuryState
 import com.example.ui.components.ErrorBanner
@@ -97,12 +105,15 @@ fun HomeScreen(
     onOpenLive: () -> Unit,
     onOpenReels: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val postsState by vm.posts.collectAsStateWithLifecycle()
     val statuses by vm.statuses.collectAsStateWithLifecycle()
     val blockedIds by vm.blockedIds.collectAsStateWithLifecycle()
     val appSettings by vm.appSettings.collectAsStateWithLifecycle()
     val liveStreams by vm.liveStreams.collectAsStateWithLifecycle()
+    val activeUsers by vm.activeUsers.collectAsStateWithLifecycle()
+    val usersById = remember(activeUsers) { activeUsers.associateBy { it.userId } }
 
     var showCreateSheet by remember { mutableStateOf(false) }
     var activeStatusViewer by remember { mutableStateOf<StatusStory?>(null) }
@@ -194,7 +205,7 @@ fun HomeScreen(
                                     .testTag("add_status_button")
                             ) {
                                 Box(contentAlignment = Alignment.BottomEnd) {
-                                    LuxuryAvatar(name = myProfile.fullName, imageUrl = myProfile.avatarUrl, size = 58.dp)
+                                    LuxuryAvatar(name = myProfile.fullName, imageUrl = myProfile.avatarUrl, avatarBase64 = myProfile.avatarBase64, size = 58.dp)
                                     Box(
                                         modifier = Modifier
                                             .size(22.dp)
@@ -216,13 +227,20 @@ fun HomeScreen(
                         }
 
                         items(statuses.filterNot { it.authorId in blockedIds }, key = { it.id }) { story ->
+                            val storyAuthor = usersById[story.authorId]
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .width(72.dp)
                                     .clickable { activeStatusViewer = story }
                             ) {
-                                LuxuryAvatar(name = story.authorName.ifBlank { story.authorUsername }, size = 58.dp, ringActive = true)
+                                LuxuryAvatar(
+                                    name = story.authorName.ifBlank { story.authorUsername },
+                                    imageUrl = storyAuthor?.avatarUrl.orEmpty(),
+                                    avatarBase64 = storyAuthor?.avatarBase64.orEmpty(),
+                                    size = 58.dp,
+                                    ringActive = true
+                                )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
                                     story.authorUsername,
@@ -291,12 +309,30 @@ fun HomeScreen(
                         }
                     } else {
                         items(visiblePosts, key = { it.id }) { post ->
+                            val postAuthor = usersById[post.authorId]
                             LuxuryPostCard(
                                 post = post,
+                                authorAvatarUrl = postAuthor?.avatarUrl.orEmpty(),
+                                authorAvatarBase64 = postAuthor?.avatarBase64.orEmpty(),
+                                isMine = post.authorId == myProfile.userId,
                                 onLike = {
                                     scope.launch {
                                         vm.socialRepo.likePost(post, myProfile)
                                             .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to like post") }
+                                    }
+                                },
+                                onShare = {
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, "@${post.authorUsername} on Friend Social: ${post.caption}")
+                                    }
+                                    context.startActivity(Intent.createChooser(send, "Share Post"))
+                                },
+                                onDelete = {
+                                    scope.launch {
+                                        vm.socialRepo.deletePost(post.id)
+                                            .onSuccess { vm.emitMessage("Post deleted") }
+                                            .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to delete post") }
                                     }
                                 },
                                 onReport = { reportTargetPost = post }
@@ -323,9 +359,9 @@ fun HomeScreen(
     if (showCreateSheet) {
         CreatePostOrStorySheet(
             onDismiss = { showCreateSheet = false },
-            onPublishPost = { caption, accent ->
+            onPublishPost = { caption, accent, thumbB64 ->
                 scope.launch {
-                    vm.socialRepo.createPost(myProfile, caption, accent)
+                    vm.socialRepo.createPost(myProfile, caption, accent, thumbnailBase64 = thumbB64)
                         .onSuccess {
                             showCreateSheet = false
                             vm.emitMessage("Post shared to feed")
@@ -333,9 +369,16 @@ fun HomeScreen(
                         .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to publish post") }
                 }
             },
-            onPublishStory = { text, accent, privacy ->
+            onPublishStory = { text, accent, privacy, thumbB64 ->
                 scope.launch {
-                    vm.socialRepo.createStatus(myProfile, "text", text, accent, privacy)
+                    vm.socialRepo.createStatus(
+                        myProfile,
+                        kind = if (thumbB64.isNotBlank()) "photo" else "text",
+                        text = text,
+                        accentIndex = accent,
+                        privacy = privacy,
+                        thumbnailBase64 = thumbB64
+                    )
                         .onSuccess {
                             showCreateSheet = false
                             vm.emitMessage("24h Status posted")
@@ -385,10 +428,16 @@ fun HomeScreen(
 @Composable
 private fun LuxuryPostCard(
     post: PostItem,
+    authorAvatarUrl: String,
+    authorAvatarBase64: String,
+    isMine: Boolean,
     onLike: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit,
     onReport: () -> Unit
 ) {
     var likedLocal by remember(post.id) { mutableStateOf(false) }
+    val postImage = rememberBase64Image(post.thumbnailBase64)
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -400,7 +449,12 @@ private fun LuxuryPostCard(
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                LuxuryAvatar(name = post.authorName.ifBlank { post.authorUsername }, size = 40.dp)
+                LuxuryAvatar(
+                    name = post.authorName.ifBlank { post.authorUsername },
+                    imageUrl = authorAvatarUrl,
+                    avatarBase64 = authorAvatarBase64,
+                    size = 40.dp
+                )
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(post.authorName.ifBlank { post.authorUsername }, style = MaterialTheme.typography.titleMedium)
@@ -410,37 +464,57 @@ private fun LuxuryPostCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = onReport) {
-                    Icon(Icons.Default.Flag, contentDescription = "Report post", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                if (isMine) {
+                    IconButton(onClick = onDelete) {
+                        Icon(Icons.Default.Delete, contentDescription = "Delete post", tint = CrimsonAlert, modifier = Modifier.size(18.dp))
+                    }
+                } else {
+                    IconButton(onClick = onReport) {
+                        Icon(Icons.Default.Flag, contentDescription = "Report post", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
 
             Spacer(Modifier.height(12.dp))
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(188.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(gradientForIndex(post.accentIndex))
-            ) {
-                if (post.accentIndex % 2L == 0L) {
-                    Image(
-                        painter = painterResource(R.drawable.img_luxury_cover_1797664105421),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        alpha = 0.35f,
-                        modifier = Modifier.fillMaxSize()
+            if (postImage != null) {
+                Image(
+                    bitmap = postImage,
+                    contentDescription = post.caption,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(240.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(post.caption, style = MaterialTheme.typography.bodyLarge)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(188.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(gradientForIndex(post.accentIndex))
+                ) {
+                    if (post.accentIndex % 2L == 0L) {
+                        Image(
+                            painter = painterResource(R.drawable.img_luxury_cover_1797664105421),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alpha = 0.35f,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Text(
+                        text = post.caption,
+                        style = MaterialTheme.typography.headlineSmall.copy(color = Color.White),
+                        textAlign = TextAlign.Center,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.Center).padding(20.dp)
                     )
                 }
-                Text(
-                    text = post.caption,
-                    style = MaterialTheme.typography.headlineSmall.copy(color = Color.White),
-                    textAlign = TextAlign.Center,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.align(Alignment.Center).padding(20.dp)
-                )
             }
 
             Spacer(Modifier.height(10.dp))
@@ -457,9 +531,11 @@ private fun LuxuryPostCard(
                 }
                 Text("${post.likesCount}", style = MaterialTheme.typography.labelLarge)
                 Spacer(Modifier.width(12.dp))
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Share", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = onShare) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Share")
+                }
             }
         }
     }
@@ -469,13 +545,30 @@ private fun LuxuryPostCard(
 @Composable
 private fun CreatePostOrStorySheet(
     onDismiss: () -> Unit,
-    onPublishPost: (String, Long) -> Unit,
-    onPublishStory: (String, Long, String) -> Unit
+    onPublishPost: (String, Long, String) -> Unit,
+    onPublishStory: (String, Long, String, String) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var mode by remember { mutableStateOf("post") }
     var text by remember { mutableStateOf("") }
     var accent by remember { mutableLongStateOf(0L) }
     var privacy by remember { mutableStateOf("public") }
+    var selectedImageBase64 by remember { mutableStateOf("") }
+    val previewBitmap = rememberBase64Image(selectedImageBase64)
+
+    val photoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    selectedImageBase64 = compressImageUriToBase64(context, uri, maxDim = 720)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -486,6 +579,29 @@ private fun CreatePostOrStorySheet(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilterChip(selected = mode == "post", onClick = { mode = "post" }, label = { Text("Home Post") })
                 FilterChip(selected = mode == "story", onClick = { mode = "story" }, label = { Text("24h Story") })
+            }
+            if (previewBitmap != null) {
+                Box(modifier = Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(14.dp))) {
+                    Image(
+                        bitmap = previewBitmap,
+                        contentDescription = "Selected photo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    IconButton(
+                        onClick = { selectedImageBase64 = "" },
+                        modifier = Modifier.align(Alignment.TopEnd)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Remove photo", tint = Color.White)
+                    }
+                }
+            }
+            TextButton(onClick = {
+                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }) {
+                Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (selectedImageBase64.isBlank()) "Attach Photo from Gallery" else "Change Gallery Photo")
             }
             OutlinedTextField(
                 value = text,
@@ -520,11 +636,12 @@ private fun CreatePostOrStorySheet(
             }
             Button(
                 onClick = {
-                    if (text.isBlank()) return@Button
-                    if (mode == "post") onPublishPost(text, accent)
-                    else onPublishStory(text, accent, privacy)
+                    val caption = text.ifBlank { if (selectedImageBase64.isNotBlank()) "Shared a photo" else "" }
+                    if (caption.isBlank()) return@Button
+                    if (mode == "post") onPublishPost(caption, accent, selectedImageBase64)
+                    else onPublishStory(caption, accent, privacy, selectedImageBase64)
                 },
-                enabled = text.isNotBlank(),
+                enabled = text.isNotBlank() || selectedImageBase64.isNotBlank(),
                 modifier = Modifier.fillMaxWidth().height(50.dp).testTag("publish_moment_button")
             ) {
                 Text(if (mode == "post") "Publish Post" else "Post 24h Status")
@@ -543,6 +660,7 @@ private fun StatusViewerDialog(
     onDismiss: () -> Unit
 ) {
     LaunchedEffect(story.id) { onViewed() }
+    val storyImg = rememberBase64Image(story.thumbnailBase64)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -552,10 +670,18 @@ private fun StatusViewerDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(gradientForIndex(story.accentIndex))
-                .padding(24.dp)
         ) {
+            if (storyImg != null) {
+                Image(
+                    bitmap = storyImg,
+                    contentDescription = story.contentText,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
+            }
             Row(
-                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(20.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 LuxuryAvatar(name = story.authorName.ifBlank { story.authorUsername }, size = 40.dp, ringActive = true)
@@ -578,15 +704,19 @@ private fun StatusViewerDialog(
                 }
             }
 
-            Text(
-                text = story.contentText.ifBlank { "Shared a moment" },
-                style = MaterialTheme.typography.displayMedium.copy(color = Color.White),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.align(Alignment.Center)
-            )
+            if (storyImg == null || story.contentText.isNotBlank()) {
+                Text(
+                    text = story.contentText.ifBlank { "Shared a moment" },
+                    style = if (storyImg != null) MaterialTheme.typography.headlineSmall.copy(color = Color.White) else MaterialTheme.typography.displayMedium.copy(color = Color.White),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .align(if (storyImg != null) Alignment.BottomCenter else Alignment.Center)
+                        .padding(horizontal = 24.dp, vertical = if (storyImg != null) 64.dp else 24.dp)
+                )
+            }
 
             Row(
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(Icons.Default.Visibility, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(18.dp))

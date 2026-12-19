@@ -1,28 +1,44 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,19 +49,28 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,22 +82,32 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.auth.findActivity
 import com.example.data.UserProfile
+import com.example.media.MediaLimits
+import com.example.media.VideoMetadata
+import com.example.media.VideoPlayerSurface
+import com.example.media.copyVideoUriToAppStorage
+import com.example.media.extractVideoMetadata
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.viewmodel.FriendSocialViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
 
 @Composable
 fun CameraScreen(
     vm: FriendSocialViewModel,
     myProfile: UserProfile,
+    openGalleryInitially: Boolean = false,
     onBack: () -> Unit,
     onPublished: () -> Unit
 ) {
@@ -87,23 +122,207 @@ fun CameraScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         )
     }
-    var lensFacing by remember { mutableStateOf(CameraSelector.LENS_FACING_BACK) }
-    var flashOn by remember { mutableStateOf(false) }
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    var lensFacing by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
+    var rearTorchOn by remember { mutableStateOf(false) }
+    var selfieLightOn by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(false) }
     var elapsedSec by remember { mutableLongStateOf(0L) }
     var inPreviewMode by remember { mutableStateOf(false) }
+    var cameraError by remember { mutableStateOf<String?>(null) }
+
+    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
+    var cameraRef by remember { mutableStateOf<Camera?>(null) }
+    var videoCaptureRef by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    var activeRecording by remember { mutableStateOf<Recording?>(null) }
+    var currentOutputFile by remember { mutableStateOf<File?>(null) }
+    var videoMeta by remember { mutableStateOf<VideoMetadata?>(null) }
+    var processingMedia by remember { mutableStateOf(false) }
 
     var caption by remember { mutableStateOf("") }
     var hashtags by remember { mutableStateOf("#friendsocial #reels") }
     var overlayText by remember { mutableStateOf("") }
+    var externalVideoUrl by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("Original") }
     var selectedMusic by remember { mutableStateOf("Original Sound") }
+    var selectedSpeed by remember { mutableStateOf("1.0x") }
+    var trimStartSec by remember { mutableFloatStateOf(0f) }
+    var trimEndSec by remember { mutableFloatStateOf(0f) }
+    var previewMuted by remember { mutableStateOf(false) }
     var publishing by remember { mutableStateOf(false) }
+    var uploadProgress by remember { mutableFloatStateOf(0f) }
+
+    val isFrontCamera = lensFacing == CameraSelector.LENS_FACING_FRONT
+
+    // Restore window brightness when leaving camera or turning off selfie light
+    DisposableEffect(isFrontCamera, selfieLightOn, inPreviewMode) {
+        val window = context.findActivity()?.window
+        val lp = window?.attributes
+        if (lp != null) {
+            if (!inPreviewMode && isFrontCamera && selfieLightOn) {
+                lp.screenBrightness = 1.0f
+                window.attributes = lp
+            } else {
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = lp
+            }
+        }
+        onDispose {
+            val w = context.findActivity()?.window
+            val attr = w?.attributes
+            if (attr != null && attr.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                attr.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                w.attributes = attr
+            }
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         hasCameraPermission = result[Manifest.permission.CAMERA] == true
+        hasAudioPermission = result[Manifest.permission.RECORD_AUDIO] == true
+    }
+
+    // Zero-permission Android Photo/Video Picker for Gallery Reels
+    val galleryVideoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            processingMedia = true
+            scope.launch {
+                try {
+                    val copied = copyVideoUriToAppStorage(context, uri)
+                    val meta = extractVideoMetadata(copied)
+                    currentOutputFile = copied
+                    videoMeta = meta
+                    trimStartSec = 0f
+                    trimEndSec = meta.durationSec.toFloat()
+                    elapsedSec = meta.durationSec
+                    inPreviewMode = true
+                } catch (e: Exception) {
+                    vm.emitMessage(e.localizedMessage ?: "Failed to load video from gallery")
+                } finally {
+                    processingMedia = false
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(openGalleryInitially) {
+        if (openGalleryInitially) {
+            galleryVideoLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+            )
+        }
+    }
+
+    // Stop active recording safely and open preview with real video
+    fun stopActiveRecording() {
+        val rec = activeRecording
+        if (rec != null) {
+            rec.stop()
+            activeRecording = null
+        }
+        recording = false
+    }
+
+    // Bind CameraX cleanly only when permission, lensFacing, or previewView changes
+    LaunchedEffect(hasCameraPermission, lensFacing, previewViewRef, inPreviewMode) {
+        val pv = previewViewRef
+        if (!hasCameraPermission || pv == null || inPreviewMode) return@LaunchedEffect
+
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+        cameraProviderFuture.addListener({
+            try {
+                val cameraProvider = cameraProviderFuture.get()
+                val desiredSelector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
+                if (!cameraProvider.hasCamera(desiredSelector)) {
+                    cameraError = if (isFrontCamera) "Front selfie camera not available on this device." else "Back camera not available."
+                    // Revert safely if requested lens missing
+                    val fallback = if (isFrontCamera) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
+                    if (cameraProvider.hasCamera(fallback)) {
+                        lensFacing = if (isFrontCamera) CameraSelector.LENS_FACING_BACK else CameraSelector.LENS_FACING_FRONT
+                    }
+                    return@addListener
+                }
+                cameraError = null
+
+                val preview = Preview.Builder().build().also {
+                    it.surfaceProvider = pv.surfaceProvider
+                }
+
+                // SD vertical recorder produces compact MP4s ideal for cross-device Reel upload
+                val recorder = Recorder.Builder()
+                    .setQualitySelector(QualitySelector.from(Quality.SD))
+                    .build()
+                val videoCapture = VideoCapture.withOutput(recorder)
+
+                cameraProvider.unbindAll()
+                val boundCamera = cameraProvider.bindToLifecycle(
+                    lifecycleOwner,
+                    desiredSelector,
+                    preview,
+                    videoCapture
+                )
+                cameraRef = boundCamera
+                videoCaptureRef = videoCapture
+
+                // CRITICAL: NEVER enable hardware torch on front camera!
+                if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
+                    rearTorchOn = false
+                    if (boundCamera.cameraInfo.hasFlashUnit()) {
+                        boundCamera.cameraControl.enableTorch(false)
+                    }
+                } else {
+                    selfieLightOn = false
+                    if (boundCamera.cameraInfo.hasFlashUnit()) {
+                        boundCamera.cameraControl.enableTorch(rearTorchOn)
+                    } else {
+                        rearTorchOn = false
+                    }
+                }
+            } catch (e: Exception) {
+                cameraError = "Unable to start camera: ${e.localizedMessage ?: "unknown error"}"
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    // Apply rear torch toggle directly without rebinding the camera!
+    LaunchedEffect(rearTorchOn, cameraRef, lensFacing) {
+        val cam = cameraRef ?: return@LaunchedEffect
+        if (lensFacing == CameraSelector.LENS_FACING_BACK && cam.cameraInfo.hasFlashUnit()) {
+            try {
+                cam.cameraControl.enableTorch(rearTorchOn)
+            } catch (_: Exception) {
+            }
+        } else if (cam.cameraInfo.hasFlashUnit()) {
+            try {
+                cam.cameraControl.enableTorch(false)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            try {
+                activeRecording?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                if (cameraRef?.cameraInfo?.hasFlashUnit() == true) {
+                    cameraRef?.cameraControl?.enableTorch(false)
+                }
+                ProcessCameraProvider.getInstance(context).get().unbindAll()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     LaunchedEffect(recording) {
@@ -113,9 +332,52 @@ fun CameraScreen(
                 delay(1000L)
                 elapsedSec++
             }
-            if (elapsedSec >= 60L) {
-                recording = false
-                inPreviewMode = true
+            if (elapsedSec >= 60L && recording) {
+                stopActiveRecording()
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startRealRecording() {
+        val vc = videoCaptureRef
+        if (vc == null) {
+            vm.emitMessage("Camera is still initializing. Please try again.")
+            return
+        }
+        val dir = File(context.filesDir, "reels").apply { mkdirs() }
+        val file = File(dir, "reel_${UUID.randomUUID()}.mp4")
+        val outputOptions = FileOutputOptions.Builder(file).build()
+        var pending = vc.output.prepareRecording(context, outputOptions)
+        if (hasAudioPermission) {
+            pending = pending.withAudioEnabled()
+        }
+        recording = true
+        activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+            when (event) {
+                is VideoRecordEvent.Finalize -> {
+                    activeRecording = null
+                    recording = false
+                    if (!event.hasError() && file.exists() && file.length() > 0L) {
+                        processingMedia = true
+                        scope.launch {
+                            try {
+                                val meta = extractVideoMetadata(file)
+                                currentOutputFile = file
+                                videoMeta = meta
+                                trimStartSec = 0f
+                                trimEndSec = meta.durationSec.toFloat()
+                                elapsedSec = meta.durationSec
+                                inPreviewMode = true
+                            } finally {
+                                processingMedia = false
+                            }
+                        }
+                    } else {
+                        vm.emitMessage("Recording failed (${event.error}). Try recording again or upload from Gallery.")
+                    }
+                }
+                else -> Unit
             }
         }
     }
@@ -128,10 +390,23 @@ fun CameraScreen(
     }
 
     if (inPreviewMode) {
+        val file = currentOutputFile
+        val meta = videoMeta
+        val totalDuration = (meta?.durationSec ?: elapsedSec.coerceAtLeast(1L)).coerceAtLeast(1L)
+        val fileSizeMb = (meta?.sizeBytes ?: file?.length() ?: 0L) / (1024.0 * 1024.0)
+        val fitsCloudSync = file != null && file.length() in 1L..MediaLimits.MAX_SYNC_VIDEO_BYTES.toLong()
+        val previewSource = when {
+            externalVideoUrl.trim().startsWith("http") -> externalVideoUrl.trim()
+            file != null && file.exists() -> file.absolutePath
+            else -> ""
+        }
+        val speedFloat = selectedSpeed.removeSuffix("x").toFloatOrNull() ?: 1.0f
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -140,22 +415,136 @@ fun CameraScreen(
                 IconButton(onClick = { inPreviewMode = false }) {
                     Icon(Icons.Default.Close, contentDescription = "Back to camera")
                 }
-                Text("Preview & Publish Reel", style = MaterialTheme.typography.headlineSmall)
+                Text("Preview & Publish Reel", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                IconButton(onClick = { previewMuted = !previewMuted }) {
+                    Icon(
+                        if (previewMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                        contentDescription = "Toggle audio"
+                    )
+                }
             }
 
+            // Real Video Preview Stage
             Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth().height(120.dp)
+                color = ObsidianBg,
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth().height(320.dp)
             ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.background(filterTint)) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            overlayText.ifBlank { "SD Export • ${elapsedSec.coerceAtLeast(5L)}s • $selectedFilter" },
-                            style = MaterialTheme.typography.titleMedium
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (previewSource.isNotBlank()) {
+                        VideoPlayerSurface(
+                            source = previewSource,
+                            playing = !publishing,
+                            muted = previewMuted,
+                            speed = speedFloat,
+                            trimStartSec = trimStartSec.toLong(),
+                            trimEndSec = trimEndSec.toLong(),
+                            modifier = Modifier.fillMaxSize()
                         )
-                        Text(selectedMusic, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    } else {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center).padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(Icons.Default.Videocam, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(44.dp))
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "Pick a video from Gallery or paste a video URL below.",
+                                color = Color.White,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
+                    Box(modifier = Modifier.fillMaxSize().background(filterTint))
+                    if (overlayText.isNotBlank()) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.align(Alignment.Center).padding(horizontal = 24.dp)
+                        ) {
+                            Text(
+                                overlayText,
+                                color = ChampagneGold,
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)
+                    ) {
+                        Text(
+                            "${totalDuration}s • ${"%.1f".format(fileSizeMb)} MB • $selectedFilter",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            if (file != null && !fitsCloudSync) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "Video is ${"%.1f".format(fileSizeMb)} MB. Clips under 6.5 MB sync to all users automatically; larger clips play directly on your device unless you add a hosted HTTPS video URL below.",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            } else if (fitsCloudSync) {
+                Text(
+                    "Ready to sync original video (${"%.1f".format(fileSizeMb)} MB) to all Friend Social users.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ChampagneGold
+                )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    galleryVideoLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                    )
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("pick_gallery_video_button")
+            ) {
+                Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(if (file == null) "Select Video from Gallery" else "Change Gallery Video")
+            }
+
+            if (totalDuration > 3L && previewSource.isNotBlank()) {
+                Text(
+                    "Trim Window: ${trimStartSec.toLong()}s – ${trimEndSec.toLong().coerceAtLeast(trimStartSec.toLong() + 1L)}s",
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Start", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(36.dp))
+                    Slider(
+                        value = trimStartSec,
+                        onValueChange = { v ->
+                            trimStartSec = v.coerceIn(0f, (trimEndSec - 1f).coerceAtLeast(0f))
+                        },
+                        valueRange = 0f..totalDuration.toFloat(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("End", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(36.dp))
+                    Slider(
+                        value = trimEndSec.coerceAtLeast(1f),
+                        onValueChange = { v ->
+                            trimEndSec = v.coerceIn((trimStartSec + 1f).coerceAtMost(totalDuration.toFloat()), totalDuration.toFloat())
+                        },
+                        valueRange = 1f..totalDuration.toFloat(),
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
 
@@ -180,16 +569,36 @@ fun CameraScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+            OutlinedTextField(
+                value = externalVideoUrl,
+                onValueChange = { externalVideoUrl = it.take(1000) },
+                label = { Text("Optional HTTPS Video URL (for large HD clips)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
 
             Text("Filter", style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
                 listOf("Original", "Golden", "Noir", "Sapphire").forEach { f ->
                     FilterChip(selected = selectedFilter == f, onClick = { selectedFilter = f }, label = { Text(f) })
                 }
             }
 
-            Text("Licensed Track", style = MaterialTheme.typography.titleMedium)
+            Text("Speed", style = MaterialTheme.typography.titleMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("0.5x", "1.0x", "1.5x", "2.0x").forEach { sp ->
+                    FilterChip(selected = selectedSpeed == sp, onClick = { selectedSpeed = sp }, label = { Text(sp) })
+                }
+            }
+
+            Text("Licensed Track", style = MaterialTheme.typography.titleMedium)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
                 listOf("Original Sound", "Midnight Gold", "Sapphire Pulse").forEach { t ->
                     FilterChip(
                         selected = selectedMusic == t,
@@ -200,14 +609,26 @@ fun CameraScreen(
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            if (publishing && fitsCloudSync) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Uploading original video… ${(uploadProgress * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+                    LinearProgressIndicator(progress = { uploadProgress }, modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
             Button(
                 onClick = {
                     if (caption.isBlank()) {
                         vm.emitMessage("Please enter a caption before publishing.")
                         return@Button
                     }
+                    if (file == null && externalVideoUrl.trim().isBlank()) {
+                        vm.emitMessage("Please record a video, pick one from Gallery, or paste a video URL.")
+                        return@Button
+                    }
                     publishing = true
+                    uploadProgress = 0f
                     scope.launch {
                         vm.socialRepo.createReel(
                             author = myProfile,
@@ -216,12 +637,19 @@ fun CameraScreen(
                             musicTrack = selectedMusic,
                             filterName = selectedFilter,
                             overlayText = overlayText,
-                            speedLabel = "1.0x",
-                            durationSec = elapsedSec.coerceAtLeast(5L),
-                            accentIndex = listOf("Original", "Golden", "Noir", "Sapphire").indexOf(selectedFilter).toLong().coerceAtLeast(0L)
+                            speedLabel = selectedSpeed,
+                            durationSec = totalDuration,
+                            accentIndex = listOf("Original", "Golden", "Noir", "Sapphire").indexOf(selectedFilter).toLong().coerceAtLeast(0L),
+                            videoUrl = externalVideoUrl.trim(),
+                            localVideoPath = file?.absolutePath ?: "",
+                            thumbnailBase64 = meta?.thumbnailBase64 ?: "",
+                            trimStartSec = trimStartSec.toLong(),
+                            trimEndSec = trimEndSec.toLong(),
+                            videoFile = if (fitsCloudSync) file else null,
+                            onUploadProgress = { p -> uploadProgress = p }
                         ).onSuccess {
                             publishing = false
-                            vm.emitMessage("Reel published!")
+                            vm.emitMessage("Reel published with original video!")
                             onPublished()
                         }.onFailure {
                             publishing = false
@@ -229,55 +657,52 @@ fun CameraScreen(
                         }
                     }
                 },
-                enabled = !publishing,
+                enabled = !publishing && !processingMedia,
                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("publish_reel_button")
             ) {
                 Text(if (publishing) "Publishing…" else "Confirm & Publish Reel")
             }
-            OutlinedButton(onClick = { inPreviewMode = false }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+            OutlinedButton(
+                onClick = { inPreviewMode = false },
+                enabled = !publishing,
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
                 Text("Retake Video")
             }
         }
         return
     }
 
+    // Live Camera Viewfinder
     Box(modifier = Modifier.fillMaxSize().background(ObsidianBg)) {
         if (hasCameraPermission) {
             AndroidView(
-                factory = { ctx -> PreviewView(ctx) },
-                update = { previewView ->
-                    val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-                    cameraProviderFuture.addListener({
-                        try {
-                            val cameraProvider = cameraProviderFuture.get()
-                            val preview = Preview.Builder().build().also {
-                                it.surfaceProvider = previewView.surfaceProvider
-                            }
-                            val selector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
-                            cameraProvider.unbindAll()
-                            val camera = cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview)
-                            if (camera.cameraInfo.hasFlashUnit()) {
-                                camera.cameraControl.enableTorch(flashOn)
-                            }
-                        } catch (_: Exception) {
-                            // Gracefully keep UI usable on devices without camera hardware
-                        }
-                    }, ContextCompat.getMainExecutor(context))
+                factory = { ctx ->
+                    PreviewView(ctx).apply {
+                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                    }.also { previewViewRef = it }
+                },
+                update = { pv ->
+                    previewViewRef = pv
                 },
                 modifier = Modifier.fillMaxSize()
             )
         } else {
             Column(
-                modifier = Modifier.align(Alignment.Center).padding(32.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Icon(Icons.Default.Videocam, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(54.dp))
-                Text("Camera Access", style = MaterialTheme.typography.headlineSmall, color = Color.White)
+                Text("Camera Studio", style = MaterialTheme.typography.headlineSmall, color = Color.White)
                 Text(
-                    "Allow camera and microphone permissions to record SD Reels with live filters, or continue straight to the Reel editor.",
+                    "Allow camera and microphone access to record real Reels, or upload directly from your phone Gallery.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.75f)
+                    color = Color.White.copy(alpha = 0.78f),
+                    textAlign = TextAlign.Center
                 )
                 Button(
                     onClick = {
@@ -290,10 +715,16 @@ fun CameraScreen(
                     Text("Grant Camera & Mic Permission")
                 }
                 OutlinedButton(
-                    onClick = { inPreviewMode = true },
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                    onClick = {
+                        galleryVideoLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("gallery_upload_permission_button")
                 ) {
-                    Text("Open Reel Studio")
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Upload Video from Gallery", color = Color.White)
                 }
             }
         }
@@ -301,9 +732,23 @@ fun CameraScreen(
         // Filter overlay
         Box(modifier = Modifier.fillMaxSize().background(filterTint))
 
+        // Front-camera soft screen fill light (replaces rear torch when using selfie camera!)
+        if (isFrontCamera && selfieLightOn) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(26.dp, Color(0xFFFFF8E7).copy(alpha = 0.92f))
+                    .background(Color(0xFFFFF8E7).copy(alpha = 0.14f))
+            )
+        }
+
         // Top controls
         Row(
-            modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
@@ -319,53 +764,156 @@ fun CameraScreen(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
+            } else if (isFrontCamera) {
+                Surface(color = Color.Black.copy(alpha = 0.45f), shape = RoundedCornerShape(999.dp)) {
+                    Text(
+                        if (selfieLightOn) "Selfie Light ON" else "Selfie Camera",
+                        color = ChampagneGold,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    )
+                }
             }
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = { flashOn = !flashOn }) {
+
+            // Smart flash/light button: hardware torch on rear camera, screen fill light on front camera
+            IconButton(
+                onClick = {
+                    if (isFrontCamera) {
+                        selfieLightOn = !selfieLightOn
+                        rearTorchOn = false
+                    } else {
+                        val hasFlash = cameraRef?.cameraInfo?.hasFlashUnit() == true
+                        if (hasFlash) {
+                            rearTorchOn = !rearTorchOn
+                        } else {
+                            vm.emitMessage("Back camera flash is not available on this device.")
+                        }
+                    }
+                },
+                modifier = Modifier.testTag("camera_flash_toggle")
+            ) {
                 Icon(
-                    if (flashOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
-                    contentDescription = "Toggle flash",
-                    tint = Color.White
+                    imageVector = when {
+                        isFrontCamera && selfieLightOn -> Icons.Default.WbSunny
+                        !isFrontCamera && rearTorchOn -> Icons.Default.FlashOn
+                        else -> Icons.Default.FlashOff
+                    },
+                    contentDescription = if (isFrontCamera) "Toggle selfie screen light" else "Toggle rear flash",
+                    tint = if ((isFrontCamera && selfieLightOn) || (!isFrontCamera && rearTorchOn)) ChampagneGold else Color.White
                 )
             }
-            IconButton(onClick = {
-                lensFacing = if (lensFacing == CameraSelector.LENS_FACING_BACK)
-                    CameraSelector.LENS_FACING_FRONT else CameraSelector.LENS_FACING_BACK
-            }) {
-                Icon(Icons.Default.Cameraswitch, contentDescription = "Switch camera", tint = Color.White)
+
+            IconButton(
+                enabled = !recording,
+                onClick = {
+                    // Always shut off rear torch BEFORE flipping to front selfie camera
+                    if (cameraRef?.cameraInfo?.hasFlashUnit() == true) {
+                        try {
+                            cameraRef?.cameraControl?.enableTorch(false)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    rearTorchOn = false
+                    selfieLightOn = false
+                    lensFacing = if (isFrontCamera) {
+                        CameraSelector.LENS_FACING_BACK
+                    } else {
+                        CameraSelector.LENS_FACING_FRONT
+                    }
+                },
+                modifier = Modifier.testTag("camera_switch_button")
+            ) {
+                Icon(Icons.Default.Cameraswitch, contentDescription = "Switch selfie or rear camera", tint = Color.White)
             }
         }
 
-        // Bottom record controls
+        if (!cameraError.isNullOrBlank()) {
+            Surface(
+                color = CrimsonAlert.copy(alpha = 0.85f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 24.dp)
+            ) {
+                Text(cameraError!!, color = Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
+            }
+        }
+
+        if (processingMedia) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.align(Alignment.Center)
+            ) {
+                Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Preparing video preview…", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(10.dp))
+                    LinearProgressIndicator(modifier = Modifier.width(180.dp))
+                }
+            }
+        }
+
+        // Bottom record & gallery controls
         if (hasCameraPermission) {
             Column(
-                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(bottom = 28.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(bottom = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp)
+                ) {
                     listOf("Original", "Golden", "Noir", "Sapphire").forEach { f ->
                         FilterChip(selected = selectedFilter == f, onClick = { selectedFilter = f }, label = { Text(f) })
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(76.dp)
-                        .clip(CircleShape)
-                        .border(4.dp, Color.White, CircleShape)
-                        .padding(6.dp)
-                        .clip(CircleShape)
-                        .background(if (recording) CrimsonAlert else ChampagneGold)
-                        .clickable {
-                            if (recording) {
-                                recording = false
-                                inPreviewMode = true
-                            } else {
-                                recording = true
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 36.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    IconButton(
+                        enabled = !recording,
+                        onClick = {
+                            galleryVideoLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            )
+                        },
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .testTag("camera_gallery_button")
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = "Upload video from gallery", tint = ChampagneGold)
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(76.dp)
+                            .clip(CircleShape)
+                            .border(4.dp, Color.White, CircleShape)
+                            .padding(6.dp)
+                            .clip(CircleShape)
+                            .background(if (recording) CrimsonAlert else ChampagneGold)
+                            .clickable {
+                                if (recording) {
+                                    stopActiveRecording()
+                                } else {
+                                    startRealRecording()
+                                }
                             }
-                        }
-                        .testTag("camera_record_button")
-                )
+                            .testTag("camera_record_button")
+                    )
+
+                    Spacer(Modifier.size(52.dp))
+                }
             }
         }
     }

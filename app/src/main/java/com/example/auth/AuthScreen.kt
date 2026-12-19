@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AlternateEmail
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Lock
@@ -34,16 +35,30 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -322,6 +337,7 @@ fun AuthScreen(onAuthSuccess: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileOnboardingScreen(
     repository: FriendSocialRepository,
@@ -336,6 +352,8 @@ fun ProfileOnboardingScreen(
     var firstName by remember { mutableStateOf(defaultFirstName) }
     var lastName by remember { mutableStateOf(defaultLastName) }
     var dob by remember { mutableStateOf("") }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var dobAgeLabel by remember { mutableStateOf<String?>(null) }
     var bio by remember { mutableStateOf("") }
     var privacy by remember { mutableStateOf("public") }
 
@@ -344,6 +362,16 @@ fun ProfileOnboardingScreen(
     var checking by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    val currentYear = remember { Calendar.getInstance().get(Calendar.YEAR) }
+    val todayUtcMs = remember { System.currentTimeMillis() }
+    val datePickerState = rememberDatePickerState(
+        yearRange = 1920..currentYear,
+        selectableDates = object : SelectableDates {
+            override fun isSelectableDate(utcTimeMillis: Long): Boolean = utcTimeMillis <= todayUtcMs
+            override fun isSelectableYear(year: Int): Boolean = year in 1920..currentYear
+        }
+    )
 
     Box(
         modifier = Modifier
@@ -454,13 +482,80 @@ fun ProfileOnboardingScreen(
                 )
             }
 
-            OutlinedTextField(
-                value = dob,
-                onValueChange = { dob = it.take(16) },
-                label = { Text("Date of Birth (YYYY-MM-DD)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("onboarding_dob_input")
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showDatePicker = true }
+            ) {
+                OutlinedTextField(
+                    value = dob,
+                    onValueChange = {},
+                    readOnly = true,
+                    enabled = false,
+                    label = { Text("Date of Birth") },
+                    placeholder = { Text("Tap to pick from calendar") },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.CalendarMonth,
+                            contentDescription = "Open calendar",
+                            tint = ChampagneGold
+                        )
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { showDatePicker = true }) {
+                            Icon(Icons.Default.CalendarMonth, contentDescription = "Select date of birth")
+                        }
+                    },
+                    supportingText = {
+                        Text(dobAgeLabel ?: "Tap to choose your birth date from the calendar")
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        disabledTextColor = MaterialTheme.colorScheme.onSurface,
+                        disabledBorderColor = MaterialTheme.colorScheme.outline,
+                        disabledPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        disabledLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        disabledLeadingIconColor = ChampagneGold,
+                        disabledTrailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        disabledSupportingTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("onboarding_dob_input")
+                )
+            }
+
+            if (showDatePicker) {
+                DatePickerDialog(
+                    onDismissRequest = { showDatePicker = false },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                val selectedMs = datePickerState.selectedDateMillis
+                                if (selectedMs != null) {
+                                    val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                                        timeZone = TimeZone.getTimeZone("UTC")
+                                    }
+                                    dob = fmt.format(Date(selectedMs))
+                                    val birthCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                                        timeInMillis = selectedMs
+                                    }
+                                    val nowCal = Calendar.getInstance()
+                                    var age = nowCal.get(Calendar.YEAR) - birthCal.get(Calendar.YEAR)
+                                    if (nowCal.get(Calendar.DAY_OF_YEAR) < birthCal.get(Calendar.DAY_OF_YEAR)) age--
+                                    dobAgeLabel = "Selected: $dob (${age.coerceAtLeast(0)} yrs)"
+                                }
+                                showDatePicker = false
+                            }
+                        ) {
+                            Text("Set Date")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
+                    }
+                ) {
+                    DatePicker(state = datePickerState)
+                }
+            }
 
             OutlinedTextField(
                 value = bio,

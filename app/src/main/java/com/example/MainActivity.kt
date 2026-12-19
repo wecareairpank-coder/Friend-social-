@@ -96,7 +96,7 @@ private enum class MainTab(
 
 private sealed interface SubRoute {
     data object None : SubRoute
-    data object Camera : SubRoute
+    data class Camera(val openGallery: Boolean = false) : SubRoute
     data class Messages(val initialChatId: String? = null) : SubRoute
     data object Live : SubRoute
     data object Sponsorship : SubRoute
@@ -278,9 +278,10 @@ private fun AuthenticatedFriendSocialShell(
                     ) { innerPadding ->
                         Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                             when (val sr = subRoute) {
-                                SubRoute.Camera -> CameraScreen(
+                                is SubRoute.Camera -> CameraScreen(
                                     vm = vm,
                                     myProfile = myProfile,
+                                    openGalleryInitially = sr.openGallery,
                                     onBack = { subRoute = SubRoute.None },
                                     onPublished = {
                                         subRoute = SubRoute.None
@@ -323,7 +324,7 @@ private fun AuthenticatedFriendSocialShell(
                                     MainTab.HOME -> HomeScreen(
                                         vm = vm,
                                         myProfile = myProfile,
-                                        onOpenCamera = { subRoute = SubRoute.Camera },
+                                        onOpenCamera = { subRoute = SubRoute.Camera(false) },
                                         onOpenMessages = { subRoute = SubRoute.Messages() },
                                         onOpenLive = { subRoute = SubRoute.Live },
                                         onOpenReels = { selectedTab = MainTab.REELS }
@@ -342,7 +343,8 @@ private fun AuthenticatedFriendSocialShell(
                                     MainTab.REELS -> ReelsScreen(
                                         vm = vm,
                                         myProfile = myProfile,
-                                        onOpenCamera = { subRoute = SubRoute.Camera }
+                                        onOpenCamera = { subRoute = SubRoute.Camera(false) },
+                                        onOpenGallery = { subRoute = SubRoute.Camera(true) }
                                     )
                                     MainTab.ALERTS -> NotificationsScreen(
                                         vm = vm,
