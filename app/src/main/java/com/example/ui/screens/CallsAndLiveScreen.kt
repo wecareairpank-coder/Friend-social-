@@ -389,6 +389,8 @@ fun ActiveCallOverlay(
     val localVideoTrack by rtcEngine.localVideoTrack.collectAsStateWithLifecycle()
     val rtcLabel by rtcEngine.connectionLabel.collectAsStateWithLifecycle()
     val rtcConnected by rtcEngine.isConnected.collectAsStateWithLifecycle()
+    val rtcDiagnostics by rtcEngine.diagnosticsLabel.collectAsStateWithLifecycle()
+    val rtcFailed by rtcEngine.connectionFailed.collectAsStateWithLifecycle()
     var remoteFirstFrameRendered by remember(remoteVideoTrack) { mutableStateOf(false) }
 
     // Ringtone / ringback / OS call notification lifecycle
@@ -639,6 +641,25 @@ fun ActiveCallOverlay(
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White
                         )
+                    }
+                }
+
+                if (call.status == "accepted" && rtcDiagnostics.isNotBlank()) {
+                    Text(
+                        rtcDiagnostics,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.65f),
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                if (call.status == "accepted" && rtcFailed) {
+                    Button(
+                        onClick = { rtcEngine.retryConnection() },
+                        colors = ButtonDefaults.buttonColors(containerColor = ChampagneGold, contentColor = ObsidianBg),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("Retry Call Connection")
                     }
                 }
 

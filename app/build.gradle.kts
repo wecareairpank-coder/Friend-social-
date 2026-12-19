@@ -13,11 +13,22 @@ android {
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
+    val ciVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+    val ciVersionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0"
+    fun envEscaped(name: String): String =
+      (System.getenv(name) ?: "").replace("\\", "").replace("\"", "").replace("\n", "").replace("\r", "").trim()
+
     applicationId = "com.aistudio.friendsocial.krtvpx"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = ciVersionCode
+    versionName = ciVersionName
+
+    buildConfigField("String", "GITHUB_REPO", "\"wecareairpank-coder/Friend-social-\"")
+    buildConfigField("String", "METERED_TURN_API_URL", "\"${envEscaped("METERED_TURN_API_URL")}\"")
+    buildConfigField("String", "TURN_SERVER_URL", "\"${envEscaped("TURN_SERVER_URL")}\"")
+    buildConfigField("String", "TURN_USERNAME", "\"${envEscaped("TURN_USERNAME")}\"")
+    buildConfigField("String", "TURN_CREDENTIAL", "\"${envEscaped("TURN_CREDENTIAL")}\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

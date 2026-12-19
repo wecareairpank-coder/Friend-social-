@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -46,7 +47,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.data.UserProfile
+import com.example.update.AppReleaseInfo
+import com.example.update.AppUpdateChecker
 import com.example.ui.components.ScreenBackHeader
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.viewmodel.FriendSocialViewModel
@@ -78,6 +82,8 @@ fun SettingsSupportScreen(
     var ticketReason by remember { mutableStateOf("") }
     var ticketDetails by remember { mutableStateOf("") }
     var showDeactivateConfirm by remember { mutableStateOf(false) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var manualUpdateRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
 
     val supportEmail = appSettings.supportEmail.ifBlank { "saidull8011003074@gmail.com" }
 
@@ -239,6 +245,47 @@ fun SettingsSupportScreen(
                 }
             }
 
+            // App Updates (GitHub Releases)
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = ChampagneGold)
+                            Spacer(Modifier.width(8.dp))
+                            Text("App Updates", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Text(
+                            "Installed: v${BuildConfig.VERSION_NAME} (Build #${BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            enabled = !checkingUpdate,
+                            onClick = {
+                                checkingUpdate = true
+                                scope.launch {
+                                    val found = AppUpdateChecker.checkForUpdate()
+                                    checkingUpdate = false
+                                    if (found != null) {
+                                        manualUpdateRelease = found
+                                    } else {
+                                        vm.emitMessage("You are already on the latest version!")
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                        ) {
+                            Text(if (checkingUpdate) "Checking GitHub Releases…" else "Check for Updates")
+                        }
+                    }
+                }
+            }
+
             // Account deactivation
             item {
                 OutlinedButton(
@@ -272,6 +319,35 @@ fun SettingsSupportScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showDeactivateConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    manualUpdateRelease?.let { release ->
+        AlertDialog(
+            onDismissRequest = { manualUpdateRelease = null },
+            title = { Text("New Update Available") },
+            text = {
+                val notes = release.releaseNotes.ifBlank {
+                    "A newer build (${release.versionLabel}) is ready to download and install."
+                }
+                Text("Version ${release.versionLabel} (Build #${release.versionCode}) is available.\n\n$notes")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        manualUpdateRelease = null
+                        AppUpdateChecker.openDownload(context, release)
+                    },
+                    modifier = Modifier.testTag("settings_update_now_button")
+                ) {
+                    Text("Update Now")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { manualUpdateRelease = null }) {
+                    Text("Later")
+                }
             }
         )
     }

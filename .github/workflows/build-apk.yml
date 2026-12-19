@@ -116,6 +116,13 @@ jobs:
           echo "Verified $GS_PATH contains OAuth client configuration for com.aistudio.friendsocial.krtvpx."
 
       - name: Build debug APK
+        env:
+          APP_VERSION_CODE: ${{ github.run_number }}
+          APP_VERSION_NAME: 1.0.${{ github.run_number }}
+          METERED_TURN_API_URL: ${{ secrets.METERED_TURN_API_URL }}
+          TURN_SERVER_URL: ${{ secrets.TURN_SERVER_URL }}
+          TURN_USERNAME: ${{ secrets.TURN_USERNAME }}
+          TURN_CREDENTIAL: ${{ secrets.TURN_CREDENTIAL }}
         run: gradle :app:assembleDebug --stacktrace --no-daemon
 
       - name: Verify debug APK

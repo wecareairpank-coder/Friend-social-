@@ -27,8 +27,10 @@ import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -38,6 +40,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +73,8 @@ import com.example.media.AppSoundPlayer
 import com.example.media.LocalNotificationHelper
 import com.example.media.NotificationDeduper
 import com.example.service.FriendSocialBackgroundService
+import com.example.update.AppReleaseInfo
+import com.example.update.AppUpdateChecker
 import com.example.ui.components.CenteredLoading
 import com.example.ui.screens.ActiveCallOverlay
 import com.example.ui.screens.AdminPanelScreen
@@ -185,12 +190,16 @@ private fun FriendSocialRoot(
     onConsumeDeepLink: () -> Unit,
     onToggleDarkMode: (Boolean) -> Unit
 ) {
+    val context = LocalContext.current
     var showSplash by remember { mutableStateOf(true) }
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var availableUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
 
     LaunchedEffect(Unit) {
         delay(900L)
         showSplash = false
+        // Automatically check GitHub Releases for newer APK builds pushed to main
+        availableUpdate = AppUpdateChecker.checkForUpdate()
     }
 
     DisposableEffect(Unit) {
@@ -219,6 +228,38 @@ private fun FriendSocialRoot(
                 onToggleDarkMode = onToggleDarkMode
             )
         }
+    }
+
+    availableUpdate?.let { release ->
+        AlertDialog(
+            onDismissRequest = { availableUpdate = null },
+            title = { Text("New Update Available (${release.versionLabel})") },
+            text = {
+                Text(
+                    buildString {
+                        append("A newer version of Friend Social was published on GitHub (Build #${release.versionCode}). ")
+                        append("Tap Update Now to download and install it right over your current app without losing your login.")
+                        if (release.releaseNotes.isNotBlank()) {
+                            append("\n\n")
+                            append(release.releaseNotes)
+                        }
+                    }
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    AppUpdateChecker.openDownload(context, release)
+                    availableUpdate = null
+                }) {
+                    Text("Update Now")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { availableUpdate = null }) {
+                    Text("Later")
+                }
+            }
+        )
     }
 }
 
