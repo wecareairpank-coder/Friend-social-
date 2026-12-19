@@ -401,7 +401,9 @@ fun ActiveCallOverlay(
                 com.example.media.LocalNotificationHelper.showIncomingCallNotification(
                     context = context,
                     callerName = otherName,
-                    callType = call.callType
+                    callType = call.callType,
+                    callId = call.id,
+                    callerId = call.callerId
                 )
             }
             isOutgoingRinging -> {

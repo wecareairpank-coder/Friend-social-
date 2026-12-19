@@ -126,6 +126,7 @@ private sealed interface SubRoute {
 private data class NotificationDeepLink(
     val chatId: String = "",
     val userId: String = "",
+    val acceptCallId: String = "",
     val token: Long = System.nanoTime()
 )
 
@@ -135,6 +136,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
         captureDeepLink(intent)
         setContent {
             val context = LocalContext.current
@@ -175,10 +180,16 @@ class MainActivity : ComponentActivity() {
     private fun captureDeepLink(intent: Intent?) {
         val chatId = intent?.getStringExtra(LocalNotificationHelper.EXTRA_OPEN_CHAT_ID).orEmpty()
         val userId = intent?.getStringExtra(LocalNotificationHelper.EXTRA_OPEN_USER_ID).orEmpty()
-        if (chatId.isNotBlank() || userId.isNotBlank()) {
-            pendingDeepLink.value = NotificationDeepLink(chatId = chatId, userId = userId)
+        val acceptCallId = intent?.getStringExtra(LocalNotificationHelper.EXTRA_ACCEPT_CALL_ID).orEmpty()
+        if (chatId.isNotBlank() || userId.isNotBlank() || acceptCallId.isNotBlank()) {
+            pendingDeepLink.value = NotificationDeepLink(
+                chatId = chatId,
+                userId = userId,
+                acceptCallId = acceptCallId
+            )
             intent?.removeExtra(LocalNotificationHelper.EXTRA_OPEN_CHAT_ID)
             intent?.removeExtra(LocalNotificationHelper.EXTRA_OPEN_USER_ID)
+            intent?.removeExtra(LocalNotificationHelper.EXTRA_ACCEPT_CALL_ID)
         }
     }
 }
@@ -307,7 +318,9 @@ private fun AuthenticatedFriendSocialShell(
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
-    // Create notification channels and ask permission once on Android 13+
+    var showFullScreenPrompt by remember { mutableStateOf(false) }
+
+    // Create notification channels and ask permission once on Android 13+ / 14+
     LaunchedEffect(Unit) {
         LocalNotificationHelper.ensureChannels(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -319,6 +332,34 @@ private fun AuthenticatedFriendSocialShell(
                 notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+            !LocalNotificationHelper.canUseFullScreenIntent(context)
+        ) {
+            showFullScreenPrompt = true
+        }
+    }
+
+    if (showFullScreenPrompt) {
+        AlertDialog(
+            onDismissRequest = { showFullScreenPrompt = false },
+            title = { Text("Enable Full-Screen Calls") },
+            text = {
+                Text("Allow Friend Social to show incoming voice and video calls in full screen on your display, even when your phone is locked.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showFullScreenPrompt = false
+                    LocalNotificationHelper.openFullScreenIntentSettings(context)
+                }) {
+                    Text("Allow Now")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFullScreenPrompt = false }) {
+                    Text("Later")
+                }
+            }
+        )
     }
 
     DisposableEffect(Unit) {
@@ -377,10 +418,15 @@ private fun AuthenticatedFriendSocialShell(
     var selectedTab by remember { mutableStateOf(MainTab.REELS) }
     var subRoute by remember { mutableStateOf<SubRoute>(SubRoute.None) }
 
-    // Automatically open exact chat or user profile when tapping a notification
+    // Automatically open exact chat, profile, or accept incoming call from notification
     LaunchedEffect(deepLink) {
         val link = deepLink ?: return@LaunchedEffect
         when {
+            link.acceptCallId.isNotBlank() -> {
+                FriendSocialBackgroundService.stopRinging(context.applicationContext)
+                LocalNotificationHelper.cancelCallNotification(context.applicationContext)
+                scope.launch { vm.socialRepo.updateCallStatus(link.acceptCallId, "accepted") }
+            }
             link.chatId.isNotBlank() -> {
                 subRoute = SubRoute.Messages(initialChatId = link.chatId)
             }

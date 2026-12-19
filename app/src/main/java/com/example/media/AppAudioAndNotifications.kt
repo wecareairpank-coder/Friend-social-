@@ -1,6 +1,7 @@
 package com.example.media
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -11,15 +12,20 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
 import androidx.core.content.ContextCompat
+import com.example.IncomingCallActivity
 import com.example.MainActivity
 import com.example.R
+import com.example.service.CallActionReceiver
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -314,6 +320,70 @@ object LocalNotificationHelper {
     const val EXTRA_OPEN_CHAT_ID = "open_chat_id"
     const val EXTRA_OPEN_USER_ID = "open_user_id"
     const val EXTRA_OPEN_CALLS = "open_calls"
+    const val EXTRA_CALL_ID = "call_id"
+    const val EXTRA_CALLER_NAME = "caller_name"
+    const val EXTRA_CALLER_ID = "caller_id"
+    const val EXTRA_CALL_TYPE = "call_type"
+    const val EXTRA_ACCEPT_CALL_ID = "accept_call_id"
+
+    private const val REQ_CALL_FULLSCREEN = 9101
+    private const val REQ_CALL_ANSWER = 9102
+    private const val REQ_CALL_DECLINE = 9103
+
+    fun canUseFullScreenIntent(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.canUseFullScreenIntent()
+        } else {
+            true
+        }
+    }
+
+    fun openFullScreenIntentSettings(context: Context) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun buildIncomingCallIntent(
+        context: Context,
+        callId: String,
+        callerId: String,
+        callerName: String,
+        callType: String
+    ): Intent {
+        return Intent(context, IncomingCallActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_NO_USER_ACTION
+            putExtra(EXTRA_CALL_ID, callId)
+            putExtra(EXTRA_CALLER_ID, callerId)
+            putExtra(EXTRA_CALLER_NAME, callerName)
+            putExtra(EXTRA_CALL_TYPE, callType)
+        }
+    }
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -342,7 +412,8 @@ object LocalNotificationHelper {
             "Incoming Voice & Video Calls",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Ringing alerts for incoming voice and video calls."
+            description = "Full-screen ringing alerts for incoming voice and video calls."
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 500, 600, 500)
             setSound(
@@ -451,23 +522,83 @@ object LocalNotificationHelper {
         }
     }
 
-    fun showIncomingCallNotification(context: Context, callerName: String, callType: String) {
+    fun showIncomingCallNotification(
+        context: Context,
+        callerName: String,
+        callType: String,
+        callId: String = "",
+        callerId: String = ""
+    ) {
         ensureChannels(context)
         if (!canNotify(context)) return
-        val typeLabel = if (callType == "video") "video" else "voice"
-        val callIntent = openAppIntent(context, requestCode = CALL_NOTIF_ID, openCalls = true)
+        val safeName = callerName.ifBlank { "Someone" }
+        val isVideo = callType == "video"
+
+        val fullScreenIntent = buildIncomingCallIntent(
+            context = context,
+            callId = callId,
+            callerId = callerId,
+            callerName = safeName,
+            callType = callType
+        )
+        val fullScreenPending = PendingIntent.getActivity(
+            context,
+            REQ_CALL_FULLSCREEN,
+            fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val answerIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_OPEN_CALLS, true)
+            if (callId.isNotBlank()) putExtra(EXTRA_ACCEPT_CALL_ID, callId)
+        }
+        val answerPending = PendingIntent.getActivity(
+            context,
+            REQ_CALL_ANSWER,
+            answerIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val declineIntent = Intent(context, CallActionReceiver::class.java).apply {
+            action = CallActionReceiver.ACTION_DECLINE_CALL
+            putExtra(EXTRA_CALL_ID, callId)
+        }
+        val declinePending = PendingIntent.getBroadcast(
+            context,
+            REQ_CALL_DECLINE,
+            declineIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val callerPerson = Person.Builder()
+            .setName(safeName)
+            .setImportant(true)
+            .build()
+
+        val callStyle = NotificationCompat.CallStyle.forIncomingCall(
+            callerPerson,
+            declinePending,
+            answerPending
+        ).setIsVideo(isVideo)
+
         val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_app_logo_1797664103489)
-            .setContentTitle("Incoming $typeLabel call")
-            .setContentText("$callerName is calling you on Friend Social")
+            .setContentTitle(if (isVideo) "Incoming video call" else "Incoming voice call")
+            .setContentText("$safeName is calling you on Friend Social")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
             .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
             .setVibrate(longArrayOf(0, 500, 600, 500))
-            .setContentIntent(callIntent)
-            .setFullScreenIntent(callIntent, true)
+            .setStyle(callStyle)
+            .addPerson(callerPerson)
+            .setContentIntent(fullScreenPending)
+            .setFullScreenIntent(fullScreenPending, true)
         try {
             NotificationManagerCompat.from(context).notify(CALL_NOTIF_ID, builder.build())
         } catch (_: SecurityException) {

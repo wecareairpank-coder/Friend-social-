@@ -51,6 +51,7 @@ import com.example.BuildConfig
 import com.example.data.UserProfile
 import com.example.update.AppReleaseInfo
 import com.example.update.AppUpdateChecker
+import com.example.media.LocalNotificationHelper
 import com.example.ui.components.ScreenBackHeader
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.viewmodel.FriendSocialViewModel
@@ -130,6 +131,17 @@ fun SettingsSupportScreen(
                             }
                         }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                             Text("Save Security Settings")
+                        }
+
+                        val fullScreenAllowed = remember { LocalNotificationHelper.canUseFullScreenIntent(context) }
+                        OutlinedButton(
+                            onClick = { LocalNotificationHelper.openFullScreenIntentSettings(context) },
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("fullscreen_call_settings_button")
+                        ) {
+                            Text(
+                                if (fullScreenAllowed) "Full-Screen Calls: Enabled (Manage)"
+                                else "Enable Full-Screen Incoming Calls"
+                            )
                         }
                     }
                 }

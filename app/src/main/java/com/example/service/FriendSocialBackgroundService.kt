@@ -49,6 +49,10 @@ class FriendSocialBackgroundService : Service() {
             stopSelfCleanly()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_STOP_RINGING) {
+            soundPlayer?.stopIncomingRinging()
+            return START_STICKY
+        }
 
         val uid = Firebase.auth.currentUser?.uid
         if (uid.isNullOrBlank()) {
@@ -153,11 +157,28 @@ class FriendSocialBackgroundService : Service() {
                         activeRingingCallId = incoming.id
                         if (!NotificationDeduper.isAppInForeground) {
                             if (soundEnabled) soundPlayer?.startIncomingRinging()
+                            val callerName = incoming.callerName.ifBlank { "Someone" }
                             LocalNotificationHelper.showIncomingCallNotification(
                                 context = applicationContext,
-                                callerName = incoming.callerName.ifBlank { "Someone" },
-                                callType = incoming.callType
+                                callerName = callerName,
+                                callType = incoming.callType,
+                                callId = incoming.id,
+                                callerId = incoming.callerId
                             )
+                            // Also attempt direct full-screen launch for OEMs that permit background call pop-up
+                            try {
+                                startActivity(
+                                    LocalNotificationHelper.buildIncomingCallIntent(
+                                        context = applicationContext,
+                                        callId = incoming.id,
+                                        callerId = incoming.callerId,
+                                        callerName = callerName,
+                                        callType = incoming.callType
+                                    )
+                                )
+                            } catch (_: Exception) {
+                                // System full-screen intent notification handles lock-screen wake-up cleanly
+                            }
                         }
                     }
                 } else if (activeRingingCallId != null) {
@@ -198,6 +219,7 @@ class FriendSocialBackgroundService : Service() {
     companion object {
         const val ACTION_START = "com.example.service.ACTION_START_SYNC"
         const val ACTION_STOP = "com.example.service.ACTION_STOP_SYNC"
+        const val ACTION_STOP_RINGING = "com.example.service.ACTION_STOP_RINGING"
 
         fun start(context: Context) {
             try {
@@ -207,6 +229,16 @@ class FriendSocialBackgroundService : Service() {
                 ContextCompat.startForegroundService(context, intent)
             } catch (_: Exception) {
                 // Gracefully ignore Android 12+ background start restrictions
+            }
+        }
+
+        fun stopRinging(context: Context) {
+            try {
+                val intent = Intent(context, FriendSocialBackgroundService::class.java).apply {
+                    action = ACTION_STOP_RINGING
+                }
+                context.startService(intent)
+            } catch (_: Exception) {
             }
         }
 
