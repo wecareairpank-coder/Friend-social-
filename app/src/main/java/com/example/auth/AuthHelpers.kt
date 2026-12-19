@@ -9,7 +9,14 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
+import android.content.pm.PackageManager
+import android.os.Build
 import com.example.R
+import java.security.MessageDigest
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -28,6 +35,43 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+@Suppress("DEPRECATION")
+private fun getAppSigningSha1(context: Context): String? {
+    return try {
+        val pm = context.packageManager
+        val pkgName = context.packageName
+        val signatureBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signingInfo = info.signingInfo ?: return null
+            if (signingInfo.hasMultipleSigners()) {
+                signingInfo.apkContentsSigners.firstOrNull()?.toByteArray()
+            } else {
+                signingInfo.signingCertificateHistory.firstOrNull()?.toByteArray()
+            }
+        } else {
+            pm.getPackageInfo(pkgName, PackageManager.GET_SIGNATURES).signatures?.firstOrNull()?.toByteArray()
+        } ?: return null
+        val digest = MessageDigest.getInstance("SHA-1").digest(signatureBytes)
+        digest.joinToString(":") { "%02X".format(it) }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun isOAuthConfigError(message: String?): Boolean {
+    if (message.isNullOrBlank()) return false
+    val lower = message.lowercase()
+    return lower.contains("28444") ||
+        lower.contains("developer console") ||
+        lower.contains("developer_error") ||
+        lower.contains("not authorized") ||
+        lower.contains("sha-1") ||
+        lower.contains("sha1") ||
+        lower.contains("oauth") ||
+        lower.contains("caller is not") ||
+        Regex("""\b10:\b""").containsMatchIn(lower)
 }
 
 fun attemptAutoSignIn(
@@ -111,12 +155,48 @@ fun onGoogleSignInClicked(
             }
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            if (isOAuthConfigError(e.message)) {
+                val sha1 = getAppSigningSha1(context)
+                val shaHint = if (sha1 != null) "\nApp SHA-1: $sha1" else ""
+                onAuthError(
+                    "Google Sign-In setup mismatch (SHA-1 not registered in Firebase Console).$shaHint"
+                )
+            } else {
+                onAuthCancelled()
+            }
+        } catch (e: NoCredentialException) {
+            Log.w("Auth", "No Google credentials available: ${e.message}", e)
+            onAuthError("No Google account found on this device. Add a Google account in Settings and try again.")
+        } catch (e: GetCredentialUnsupportedException) {
+            Log.e("Auth", "Credential Manager unsupported: ${e.message}", e)
+            onAuthError("Google Sign-In is not supported on this device or Google Play Services is outdated.")
+        } catch (e: GetCredentialProviderConfigurationException) {
+            Log.e("Auth", "Credential provider misconfigured: ${e.message}", e)
+            val sha1 = getAppSigningSha1(context)
+            val shaHint = if (sha1 != null) "\nApp SHA-1: $sha1" else ""
+            onAuthError("Google Play Services Sign-In configuration error. Update Google Play Services or verify Firebase SHA-1.$shaHint")
+        } catch (e: GetCredentialException) {
+            Log.e("Auth", "Google Sign-In credential error: ${e.type} - ${e.message}", e)
+            val msg = e.errorMessage?.toString() ?: e.message ?: "Sign in failed"
+            if (isOAuthConfigError(msg)) {
+                val sha1 = getAppSigningSha1(context)
+                val shaHint = if (sha1 != null) "\nApp SHA-1: $sha1" else ""
+                onAuthError("App signing SHA-1 does not match Firebase Console.$shaHint")
+            } else {
+                onAuthError(msg)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed")
+            val msg = e.localizedMessage ?: "Sign in failed"
+            if (isOAuthConfigError(msg)) {
+                val sha1 = getAppSigningSha1(context)
+                val shaHint = if (sha1 != null) "\nApp SHA-1: $sha1" else ""
+                onAuthError("App signing SHA-1 does not match Firebase Console.$shaHint")
+            } else {
+                onAuthError(msg)
+            }
         }
     }
 }

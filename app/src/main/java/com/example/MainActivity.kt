@@ -73,6 +73,7 @@ import com.example.media.NotificationDeduper
 import com.example.service.FriendSocialBackgroundService
 import com.example.update.AppReleaseInfo
 import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateDialog
 import com.example.ui.components.CenteredLoading
 import com.example.ui.screens.ActiveCallOverlay
 import com.example.ui.screens.AdminPanelScreen
@@ -243,34 +244,10 @@ private fun FriendSocialRoot(
     }
 
     availableUpdate?.let { release ->
-        AlertDialog(
-            onDismissRequest = { availableUpdate = null },
-            title = { Text("New Update Available (${release.versionLabel})") },
-            text = {
-                Text(
-                    buildString {
-                        append("A newer version of Friend Social is ready (Build #${release.versionCode}). ")
-                        append("Tap Update Now to download it directly inside the app — then tap the finished download notification to install without losing your login.")
-                        if (release.releaseNotes.isNotBlank()) {
-                            append("\n\n")
-                            append(release.releaseNotes)
-                        }
-                    }
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    AppUpdateChecker.openDownload(context, release)
-                    availableUpdate = null
-                }) {
-                    Text("Update Now")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { availableUpdate = null }) {
-                    Text("Later")
-                }
-            }
+        AppUpdateDialog(
+            release = release,
+            onDismiss = { availableUpdate = null },
+            testTagPrefix = "main_update"
         )
     }
 }

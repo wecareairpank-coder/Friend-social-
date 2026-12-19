@@ -68,6 +68,7 @@ jobs:
             echo "Restoring fixed ./debug.keystore from DEBUG_KEYSTORE_BASE64 secret..."
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > ./debug.keystore
           else
+            echo "::warning::DEBUG_KEYSTORE_BASE64 secret is not configured! Generating a temporary keystore means every build gets a DIFFERENT signature (forcing uninstall/reinstall and breaking Google Sign-In until its SHA-1 is added in Firebase Console). Set the DEBUG_KEYSTORE_BASE64 repository secret to fix this permanently."
             echo "Generating temporary ./debug.keystore using Java 17 keytool..."
             "$JAVA_HOME/bin/keytool" -genkeypair -v \
               -keystore ./debug.keystore \

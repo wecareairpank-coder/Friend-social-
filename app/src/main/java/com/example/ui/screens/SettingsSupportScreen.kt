@@ -51,6 +51,7 @@ import com.example.BuildConfig
 import com.example.data.UserProfile
 import com.example.update.AppReleaseInfo
 import com.example.update.AppUpdateChecker
+import com.example.update.AppUpdateDialog
 import com.example.media.LocalNotificationHelper
 import com.example.ui.components.ScreenBackHeader
 import com.example.ui.theme.ChampagneGold
@@ -336,31 +337,10 @@ fun SettingsSupportScreen(
     }
 
     manualUpdateRelease?.let { release ->
-        AlertDialog(
-            onDismissRequest = { manualUpdateRelease = null },
-            title = { Text("New Update Available") },
-            text = {
-                val notes = release.releaseNotes.ifBlank {
-                    "A newer build (${release.versionLabel}) is ready to download and install."
-                }
-                Text("Version ${release.versionLabel} (Build #${release.versionCode}) is available.\n\n$notes")
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        manualUpdateRelease = null
-                        AppUpdateChecker.openDownload(context, release)
-                    },
-                    modifier = Modifier.testTag("settings_update_now_button")
-                ) {
-                    Text("Update Now")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { manualUpdateRelease = null }) {
-                    Text("Later")
-                }
-            }
+        AppUpdateDialog(
+            release = release,
+            onDismiss = { manualUpdateRelease = null },
+            testTagPrefix = "settings_update"
         )
     }
 }
