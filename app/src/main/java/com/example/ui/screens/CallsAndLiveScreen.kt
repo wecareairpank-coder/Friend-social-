@@ -346,12 +346,16 @@ fun ActiveCallOverlay(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var permissionSettled by remember {
+        mutableStateOf(hasAudioPerm && (!isVideo || hasCameraPerm))
+    }
 
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         hasAudioPerm = result[Manifest.permission.RECORD_AUDIO] == true || hasAudioPerm
         hasCameraPerm = result[Manifest.permission.CAMERA] == true || hasCameraPerm
+        permissionSettled = true
     }
 
     // Request permissions immediately when entering a call if not yet granted
@@ -361,6 +365,8 @@ fun ActiveCallOverlay(
         if (isVideo && !hasCameraPerm) needed.add(Manifest.permission.CAMERA)
         if (needed.isNotEmpty()) {
             permLauncher.launch(needed.toTypedArray())
+        } else {
+            permissionSettled = true
         }
     }
 
@@ -383,6 +389,7 @@ fun ActiveCallOverlay(
     val localVideoTrack by rtcEngine.localVideoTrack.collectAsStateWithLifecycle()
     val rtcLabel by rtcEngine.connectionLabel.collectAsStateWithLifecycle()
     val rtcConnected by rtcEngine.isConnected.collectAsStateWithLifecycle()
+    var remoteFirstFrameRendered by remember(remoteVideoTrack) { mutableStateOf(false) }
 
     // Ringtone / ringback / OS call notification lifecycle
     LaunchedEffect(call.status, isIncomingRinging, isOutgoingRinging, soundEnabled) {
@@ -402,7 +409,6 @@ fun ActiveCallOverlay(
             call.status == "accepted" -> {
                 soundPlayer.stopAllCallSounds()
                 com.example.media.LocalNotificationHelper.cancelCallNotification(context)
-                audioController.acquireCallMode(speakerOn)
             }
             else -> {
                 soundPlayer.stopAllCallSounds()
@@ -411,13 +417,23 @@ fun ActiveCallOverlay(
         }
     }
 
-    // Start WebRTC engine once call is accepted (and caller has mic/cam permission)
-    LaunchedEffect(call.status, hasAudioPerm, hasCameraPerm) {
-        if (call.status == "accepted") {
+    // Acquire communication audio mode BEFORE WebRTC starts, and wait until permissions settle
+    LaunchedEffect(call.status, permissionSettled, hasAudioPerm, hasCameraPerm) {
+        if (call.status == "accepted" && permissionSettled) {
+            audioController.acquireCallMode(speakerOn)
+            audioController.setMicMuted(muted)
             rtcEngine.start(
                 hasAudioPermission = hasAudioPerm,
                 hasCameraPermission = hasCameraPerm
             )
+        }
+    }
+
+    // Re-apply speakerphone routing & mic state once ICE peer media actually connects
+    LaunchedEffect(rtcConnected, speakerOn, muted, call.status) {
+        if (call.status == "accepted" && rtcConnected) {
+            audioController.setSpeakerphone(speakerOn)
+            audioController.setMicMuted(muted)
         }
     }
 
@@ -454,18 +470,32 @@ fun ActiveCallOverlay(
         }
     }
 
+    val showRemoteVideo = isVideo && call.status == "accepted" && remoteVideoTrack != null && remoteFirstFrameRendered
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianBg.copy(alpha = 0.98f))
     ) {
-        // FULL-SCREEN REMOTE CALLER FACE VIDEO (WebRTC)
+        // FULL-SCREEN REMOTE CALLER FACE VIDEO (WebRTC) — attaches sink immediately so onFirstFrameRendered fires
         if (isVideo && call.status == "accepted" && remoteVideoTrack != null) {
             key(remoteVideoTrack) {
                 AndroidView(
                     factory = { ctx ->
                         org.webrtc.SurfaceViewRenderer(ctx).apply {
-                            init(rtcEngine.eglBase.eglBaseContext, null)
+                            init(
+                                rtcEngine.eglBase.eglBaseContext,
+                                object : org.webrtc.RendererCommon.RendererEvents {
+                                    override fun onFirstFrameRendered() {
+                                        post { remoteFirstFrameRendered = true }
+                                    }
+                                    override fun onFrameResolutionChanged(videoWidth: Int, videoHeight: Int, rotation: Int) {
+                                        if (videoWidth > 0 && videoHeight > 0) {
+                                            post { remoteFirstFrameRendered = true }
+                                        }
+                                    }
+                                }
+                            )
                             setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FILL)
                             setEnableHardwareScaler(true)
                             setMirror(false)
@@ -485,37 +515,42 @@ fun ActiveCallOverlay(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-        } else if (isVideo && !camOff && localVideoTrack != null && call.status == "accepted") {
-            // While waiting for remote camera frame, show local preview full-screen softly
-            key(localVideoTrack) {
-                AndroidView(
-                    factory = { ctx ->
-                        org.webrtc.SurfaceViewRenderer(ctx).apply {
-                            init(rtcEngine.eglBase.eglBaseContext, null)
-                            setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-                            setEnableHardwareScaler(true)
-                            setMirror(true)
-                            localVideoTrack?.addSink(this)
-                        }
-                    },
-                    onRelease = { view ->
-                        try {
-                            localVideoTrack?.removeSink(view)
-                        } catch (_: Exception) {
-                        }
-                        try {
-                            view.release()
-                        } catch (_: Exception) {
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
         }
 
-        // PICTURE-IN-PICTURE LOCAL SELF CAMERA (when remote video is visible)
-        if (isVideo && call.status == "accepted" && remoteVideoTrack != null && !camOff && localVideoTrack != null) {
+        // Dark scrim + soft local preview while waiting for remote first frame
+        if (isVideo && call.status == "accepted" && !showRemoteVideo) {
+            if (!camOff && localVideoTrack != null) {
+                key(localVideoTrack) {
+                    AndroidView(
+                        factory = { ctx ->
+                            org.webrtc.SurfaceViewRenderer(ctx).apply {
+                                init(rtcEngine.eglBase.eglBaseContext, null)
+                                setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                                setEnableHardwareScaler(true)
+                                setMirror(true)
+                                setZOrderMediaOverlay(true)
+                                localVideoTrack?.addSink(this)
+                            }
+                        },
+                        onRelease = { view ->
+                            try {
+                                localVideoTrack?.removeSink(view)
+                            } catch (_: Exception) {
+                            }
+                            try {
+                                view.release()
+                            } catch (_: Exception) {
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.58f)))
+        }
+
+        // PICTURE-IN-PICTURE LOCAL SELF CAMERA (when remote first frame is actually rendering)
+        if (showRemoteVideo && !camOff && localVideoTrack != null) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.5.dp, ChampagneGold),
@@ -552,8 +587,8 @@ fun ActiveCallOverlay(
             }
         }
 
-        // Center Avatar & Call Status (hidden when remote face video is actively filling screen)
-        if (!(isVideo && call.status == "accepted" && remoteVideoTrack != null)) {
+        // Center Avatar & Live Connection Status (stays visible until remote video ACTUALLY renders a frame!)
+        if (!showRemoteVideo) {
             Column(
                 modifier = Modifier.align(Alignment.Center).padding(horizontal = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -576,11 +611,11 @@ fun ActiveCallOverlay(
                 Text(statusLabel, style = MaterialTheme.typography.bodyLarge, color = ChampagneGold)
 
                 Surface(
-                    color = Color.White.copy(alpha = 0.12f),
+                    color = Color.Black.copy(alpha = 0.50f),
                     shape = RoundedCornerShape(999.dp),
                     border = BorderStroke(
                         1.dp,
-                        if (rtcConnected) EmeraldOnline.copy(alpha = 0.65f) else ChampagneGold.copy(alpha = 0.35f)
+                        if (rtcConnected) EmeraldOnline.copy(alpha = 0.75f) else ChampagneGold.copy(alpha = 0.45f)
                     )
                 ) {
                     Row(
@@ -595,7 +630,12 @@ fun ActiveCallOverlay(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            if (call.status == "accepted") rtcLabel else if (isIncomingRinging) "Ringing…" else "Waiting for answer…",
+                            when {
+                                call.status != "accepted" -> if (isIncomingRinging) "Ringing…" else "Waiting for answer…"
+                                !permissionSettled -> "Waiting for mic & camera permission…"
+                                isVideo && rtcConnected && !remoteFirstFrameRendered -> "Connected — waiting for friend's camera…"
+                                else -> rtcLabel
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White
                         )

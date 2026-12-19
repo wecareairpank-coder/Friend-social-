@@ -21,6 +21,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -618,86 +622,100 @@ private fun CreatePostOrStorySheet(
         onDismiss()
     }) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp)
         ) {
-            Text("Create Moment", style = MaterialTheme.typography.headlineSmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilterChip(selected = mode == "post", onClick = {
-                    mode = "post"
-                    musicPlayer.stop()
-                    previewingTrack = null
-                }, label = { Text("Home Post") })
-                FilterChip(selected = mode == "story", onClick = { mode = "story" }, label = { Text("24h Story") })
-            }
-            if (previewBitmap != null) {
-                Box(modifier = Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(14.dp))) {
-                    Image(
-                        bitmap = previewBitmap,
-                        contentDescription = "Selected photo",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    IconButton(
-                        onClick = { selectedImageBase64 = "" },
-                        modifier = Modifier.align(Alignment.TopEnd)
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "Remove photo", tint = Color.White)
-                    }
-                }
-            }
-            TextButton(onClick = {
-                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }) {
-                Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (selectedImageBase64.isBlank()) "Attach Photo from Gallery" else "Change Gallery Photo")
-            }
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it.take(if (mode == "post") 1000 else 300) },
-                label = { Text(if (mode == "post") "Write your post…" else "Write your status…") },
-                minLines = 3,
-                maxLines = 5,
-                modifier = Modifier.fillMaxWidth().testTag("create_moment_input")
-            )
-            Text("Backdrop Mood", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                (0L..4L).forEach { idx ->
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(gradientForIndex(idx))
-                            .clickable { accent = idx },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (accent == idx) {
-                            Box(Modifier.size(12.dp).clip(CircleShape).background(ChampagneGold))
-                        }
-                    }
-                }
-            }
-            if (mode == "story") {
-                BuiltInMusicPicker(
-                    selectedTrack = selectedMusic,
-                    previewingTrack = previewingTrack,
-                    onSelect = { selectedMusic = it },
-                    onTogglePreview = { trackId ->
-                        if (trackId == BuiltInMusicLibrary.ORIGINAL_SOUND || previewingTrack == trackId) {
-                            musicPlayer.stop()
-                            previewingTrack = null
-                        } else {
-                            previewingTrack = trackId
-                            scope.launch { musicPlayer.playTrack(trackId, volume = 0.65f, muted = false) }
-                        }
-                    }
-                )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Create Moment", style = MaterialTheme.typography.headlineSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilterChip(selected = privacy == "public", onClick = { privacy = "public" }, label = { Text("Public") })
-                    FilterChip(selected = privacy == "followers", onClick = { privacy = "followers" }, label = { Text("Followers Only") })
+                    FilterChip(selected = mode == "post", onClick = {
+                        mode = "post"
+                        musicPlayer.stop()
+                        previewingTrack = null
+                    }, label = { Text("Home Post") })
+                    FilterChip(selected = mode == "story", onClick = { mode = "story" }, label = { Text("24h Story") })
                 }
+                if (previewBitmap != null) {
+                    Box(modifier = Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(14.dp))) {
+                        Image(
+                            bitmap = previewBitmap,
+                            contentDescription = "Selected photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        IconButton(
+                            onClick = { selectedImageBase64 = "" },
+                            modifier = Modifier.align(Alignment.TopEnd)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Remove photo", tint = Color.White)
+                        }
+                    }
+                }
+                TextButton(onClick = {
+                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (selectedImageBase64.isBlank()) "Attach Photo from Gallery" else "Change Gallery Photo")
+                }
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.take(if (mode == "post") 1000 else 300) },
+                    label = { Text(if (mode == "post") "Write your post…" else "Write your status…") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth().testTag("create_moment_input")
+                )
+                Text("Backdrop Mood", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    (0L..4L).forEach { idx ->
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(gradientForIndex(idx))
+                                .clickable { accent = idx },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (accent == idx) {
+                                Box(Modifier.size(12.dp).clip(CircleShape).background(ChampagneGold))
+                            }
+                        }
+                    }
+                }
+                if (mode == "story") {
+                    BuiltInMusicPicker(
+                        selectedTrack = selectedMusic,
+                        previewingTrack = previewingTrack,
+                        onSelect = { selectedMusic = it },
+                        onTogglePreview = { trackId ->
+                            if (trackId == BuiltInMusicLibrary.ORIGINAL_SOUND || previewingTrack == trackId) {
+                                musicPlayer.stop()
+                                previewingTrack = null
+                            } else {
+                                previewingTrack = trackId
+                                scope.launch { musicPlayer.playTrack(trackId, volume = 0.65f, muted = false) }
+                            }
+                        }
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FilterChip(selected = privacy == "public", onClick = { privacy = "public" }, label = { Text("Public") })
+                        FilterChip(selected = privacy == "followers", onClick = { privacy = "followers" }, label = { Text("Followers Only") })
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
             }
+
+            // Pinned Publish Button — always visible on screen regardless of music picker or photo height
             Button(
                 onClick = {
                     val caption = text.ifBlank { if (selectedImageBase64.isNotBlank()) "Shared a photo" else "" }
@@ -707,11 +725,14 @@ private fun CreatePostOrStorySheet(
                     else onPublishStory(caption, accent, privacy, selectedImageBase64, selectedMusic)
                 },
                 enabled = text.isNotBlank() || selectedImageBase64.isNotBlank(),
-                modifier = Modifier.fillMaxWidth().height(50.dp).testTag("publish_moment_button")
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 18.dp)
+                    .height(50.dp)
+                    .testTag("publish_moment_button")
             ) {
                 Text(if (mode == "post") "Publish Post" else "Post 24h Status")
             }
-            Spacer(Modifier.height(20.dp))
         }
     }
 }

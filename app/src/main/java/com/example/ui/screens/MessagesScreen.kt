@@ -31,23 +31,31 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -58,6 +66,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -141,12 +150,14 @@ fun MessagesScreen(
     }
 
     if (activeChat != null) {
+        val otherUid = activeChat.memberUids.firstOrNull { it != myProfile.userId } ?: ""
         ChatConversationScreen(
             vm = vm,
             chat = activeChat,
             myProfile = myProfile,
             allUsers = users.filter { it.userId !in blockedIds },
-            otherProfile = if (activeChat.isGroup) null else users.firstOrNull { it.userId != myProfile.userId && it.userId in activeChat.memberUids },
+            otherProfile = if (activeChat.isGroup) null else users.firstOrNull { it.userId == otherUid },
+            isOtherBlocked = !activeChat.isGroup && otherUid in blockedIds,
             soundEnabled = soundEnabled,
             onBack = { activeChatId = null },
             onStartCall = onStartCall,
@@ -291,22 +302,10 @@ fun MessagesScreen(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (subtitle.isNotBlank()) {
-                                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                if (isGroup) {
+                                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text(
-                                    thread.lastMessage,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
-                            Text(
-                                formatRelativeTime(thread.updatedAt?.toDate()?.time ?: 0L),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                     }
                 }
@@ -388,16 +387,12 @@ private fun NewDirectMessageSheet(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable { onSelectUser(u) }
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            LuxuryAvatar(name = u.fullName, imageUrl = u.avatarUrl, avatarBase64 = u.avatarBase64, size = 40.dp)
+                            LuxuryAvatar(name = u.fullName, imageUrl = u.avatarUrl, avatarBase64 = u.avatarBase64, size = 44.dp)
                             Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(u.fullName, style = MaterialTheme.typography.titleMedium)
-                                Text("@${u.username}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            }
-                            Icon(Icons.Default.ChatBubbleOutline, contentDescription = "Message", tint = MaterialTheme.colorScheme.primary)
+                            Text(u.fullName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -512,6 +507,7 @@ private fun ChatConversationScreen(
     myProfile: UserProfile,
     allUsers: List<UserProfile>,
     otherProfile: UserProfile?,
+    isOtherBlocked: Boolean,
     soundEnabled: Boolean,
     onBack: () -> Unit,
     onStartCall: (UserProfile, String) -> Unit,
@@ -527,7 +523,11 @@ private fun ChatConversationScreen(
     val headerSubtitle = if (chat.isGroup) {
         "${chat.memberUids.size} members • Group"
     } else {
-        if (otherProfile?.online == true) "Online now" else "@${chat.memberUsernames[otherId] ?: ""}"
+        when {
+            isOtherBlocked -> "Blocked"
+            otherProfile?.online == true -> "Online now"
+            else -> "@${chat.memberUsernames[otherId] ?: ""}"
+        }
     }
     val messages by remember(chat.id) { vm.socialRepo.observeMessages(chat.id, myProfile.userId) }
         .collectAsStateWithLifecycle(initialValue = emptyList())
@@ -535,6 +535,9 @@ private fun ChatConversationScreen(
     var draft by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var showGroupInfo by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var showBlockConfirm by remember { mutableStateOf(false) }
+    var showReportDialog by remember { mutableStateOf(false) }
 
     // Real High-Clarity Voice Note Recorder, Player & Send Sound
     val voiceRecorder = remember { VoiceNoteRecorder(context) }
@@ -670,12 +673,109 @@ private fun ChatConversationScreen(
                     IconButton(onClick = { showGroupInfo = true }) {
                         Icon(Icons.Default.Group, contentDescription = "Group Info")
                     }
-                } else if (otherProfile != null) {
+                } else if (otherProfile != null && !isOtherBlocked) {
                     IconButton(onClick = { onStartCall(otherProfile, "voice") }) {
                         Icon(Icons.Default.Call, contentDescription = "Voice Call")
                     }
                     IconButton(onClick = { onStartCall(otherProfile, "video") }) {
                         Icon(Icons.Default.Videocam, contentDescription = "Video Call")
+                    }
+                }
+                Box {
+                    IconButton(
+                        onClick = { showMoreMenu = true },
+                        modifier = Modifier.testTag("chat_more_menu_button")
+                    ) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "More options")
+                    }
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = { showMoreMenu = false }
+                    ) {
+                        if (chat.isGroup) {
+                            DropdownMenuItem(
+                                text = { Text("Group Info & Members") },
+                                leadingIcon = { Icon(Icons.Default.Group, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showGroupInfo = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Report Group") },
+                                leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showReportDialog = true
+                                }
+                            )
+                        } else {
+                            if (otherId.isNotBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text("View Profile") },
+                                    leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onOpenUserProfile(otherId)
+                                    }
+                                )
+                            }
+                            if (otherProfile != null && !isOtherBlocked) {
+                                DropdownMenuItem(
+                                    text = { Text("Voice Call") },
+                                    leadingIcon = { Icon(Icons.Default.Call, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onStartCall(otherProfile, "voice")
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Video Call") },
+                                    leadingIcon = { Icon(Icons.Default.Videocam, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onStartCall(otherProfile, "video")
+                                    }
+                                )
+                            }
+                            if (otherId.isNotBlank()) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (isOtherBlocked) "Unblock User" else "Block User",
+                                            color = if (isOtherBlocked) MaterialTheme.colorScheme.primary else CrimsonAlert
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Block,
+                                            contentDescription = null,
+                                            tint = if (isOtherBlocked) MaterialTheme.colorScheme.primary else CrimsonAlert
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        if (isOtherBlocked) {
+                                            scope.launch {
+                                                vm.socialRepo.unblockUser(otherId)
+                                                    .onSuccess { vm.emitMessage("User unblocked") }
+                                                    .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to unblock") }
+                                            }
+                                        } else {
+                                            showBlockConfirm = true
+                                        }
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Report User") },
+                                    leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        showReportDialog = true
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1073,5 +1173,48 @@ private fun ChatConversationScreen(
                 Spacer(Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showBlockConfirm && otherId.isNotBlank()) {
+        AlertDialog(
+            onDismissRequest = { showBlockConfirm = false },
+            title = { Text("Block $headerTitle?") },
+            text = { Text("You won't see their posts or receive messages from them until you unblock them.") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonAlert),
+                    onClick = {
+                        showBlockConfirm = false
+                        scope.launch {
+                            vm.socialRepo.blockUser(otherId)
+                                .onSuccess { vm.emitMessage("Blocked $headerTitle") }
+                                .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to block") }
+                        }
+                    }
+                ) {
+                    Text("Block")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBlockConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showReportDialog) {
+        ReportReasonDialog(
+            title = "Report $headerTitle",
+            onDismiss = { showReportDialog = false },
+            onSubmit = { reason ->
+                scope.launch {
+                    val targetType = if (chat.isGroup) "message" else "user"
+                    val targetId = if (chat.isGroup) chat.id else otherId
+                    vm.sponsorRepo.submitReport(targetType, targetId, reason, "Reported from chat")
+                        .onSuccess { vm.emitMessage("Report submitted to moderation") }
+                        .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to report") }
+                    showReportDialog = false
+                }
+            }
+        )
     }
 }

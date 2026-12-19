@@ -33,7 +33,8 @@ import org.webrtc.audio.JavaAudioDeviceModule
 
 /**
  * Real peer-to-peer WebRTC voice & video engine using Firestore for SDP Offer/Answer
- * and ICE candidate exchange. Uses public Google STUN servers for NAT traversal.
+ * and ICE candidate exchange. Uses public STUN + TURN relay servers so calls connect
+ * reliably across both Wi-Fi and carrier 4G/5G CGNAT networks.
  */
 class WebRtcCallEngine(
     private val context: Context,
@@ -46,7 +47,7 @@ class WebRtcCallEngine(
 ) {
     val eglBase: EglBase = EglBase.create()
 
-    private val _connectionLabel = MutableStateFlow("Connecting audio & video…")
+    private val _connectionLabel = MutableStateFlow("Setting up media…")
     val connectionLabel: StateFlow<String> = _connectionLabel.asStateFlow()
 
     private val _localVideoTrack = MutableStateFlow<VideoTrack?>(null)
@@ -58,14 +59,19 @@ class WebRtcCallEngine(
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
+    private val _hasRemoteAudio = MutableStateFlow(false)
+    val hasRemoteAudio: StateFlow<Boolean> = _hasRemoteAudio.asStateFlow()
+
     private var factory: PeerConnectionFactory? = null
     private var peerConnection: PeerConnection? = null
     private var audioSource: AudioSource? = null
     private var localAudioTrack: AudioTrack? = null
+    private var remoteAudioTrack: AudioTrack? = null
     private var videoSource: VideoSource? = null
     private var videoCapturer: CameraVideoCapturer? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
 
+    private val iceLock = Any()
     private var started = false
     private var disposed = false
     private var offerSent = false
@@ -80,6 +86,7 @@ class WebRtcCallEngine(
         if (started || disposed) return
         started = true
         try {
+            _connectionLabel.value = "Connecting peer media…"
             val initOptions = PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
                 .setEnableInternalTracer(false)
                 .createInitializationOptions()
@@ -101,15 +108,36 @@ class WebRtcCallEngine(
             adm.release()
             factory = pcf
 
+            // STUN + TURN relay servers so audio & video traverse strict 4G/5G carrier NATs
             val iceServers = listOf(
                 PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
                 PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer(),
-                PeerConnection.IceServer.builder("stun:stun2.l.google.com:19302").createIceServer()
+                PeerConnection.IceServer.builder("stun:stun.relay.metered.ca:80").createIceServer(),
+                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:80")
+                    .setUsername("openrelayproject")
+                    .setPassword("openrelayproject")
+                    .createIceServer(),
+                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443")
+                    .setUsername("openrelayproject")
+                    .setPassword("openrelayproject")
+                    .createIceServer(),
+                PeerConnection.IceServer.builder("turn:openrelay.metered.ca:443?transport=tcp")
+                    .setUsername("openrelayproject")
+                    .setPassword("openrelayproject")
+                    .createIceServer(),
+                PeerConnection.IceServer.builder("turns:openrelay.metered.ca:443?transport=tcp")
+                    .setUsername("openrelayproject")
+                    .setPassword("openrelayproject")
+                    .createIceServer()
             )
 
             val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+                iceTransportsType = PeerConnection.IceTransportsType.ALL
+                tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
+                bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+                rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
             }
 
             val pc = pcf.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -125,14 +153,40 @@ class WebRtcCallEngine(
                     }
                 }
 
+                override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState?) {
+                    when (newState) {
+                        PeerConnection.IceConnectionState.CHECKING -> {
+                            if (!_isConnected.value) {
+                                _connectionLabel.value = "Finding relay path…"
+                            }
+                        }
+                        PeerConnection.IceConnectionState.CONNECTED,
+                        PeerConnection.IceConnectionState.COMPLETED -> {
+                            _isConnected.value = true
+                            _connectionLabel.value = if (isVideoCall) "Live Video & Voice Connected" else "HD Voice Connected"
+                        }
+                        PeerConnection.IceConnectionState.DISCONNECTED -> {
+                            _isConnected.value = false
+                            _connectionLabel.value = "Network weak — reconnecting…"
+                        }
+                        PeerConnection.IceConnectionState.FAILED -> {
+                            _isConnected.value = false
+                            _connectionLabel.value = "Relay failed — check internet or switch Wi-Fi/4G"
+                        }
+                        else -> Unit
+                    }
+                }
+
                 override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
                     when (newState) {
                         PeerConnection.PeerConnectionState.CONNECTED -> {
                             _isConnected.value = true
-                            _connectionLabel.value = if (isVideoCall) "Live HD Video & Voice Connected" else "HD Voice Connected"
+                            _connectionLabel.value = if (isVideoCall) "Live Video & Voice Connected" else "HD Voice Connected"
                         }
                         PeerConnection.PeerConnectionState.CONNECTING -> {
-                            _connectionLabel.value = "Connecting peer media…"
+                            if (!_isConnected.value) {
+                                _connectionLabel.value = "Connecting peer media…"
+                            }
                         }
                         PeerConnection.PeerConnectionState.DISCONNECTED -> {
                             _isConnected.value = false
@@ -140,7 +194,7 @@ class WebRtcCallEngine(
                         }
                         PeerConnection.PeerConnectionState.FAILED -> {
                             _isConnected.value = false
-                            _connectionLabel.value = "Connection blocked by network NAT (try Wi-Fi)"
+                            _connectionLabel.value = "Connection blocked — try Wi-Fi or check data"
                         }
                         else -> Unit
                     }
@@ -153,11 +207,16 @@ class WebRtcCallEngine(
                         _remoteVideoTrack.value = track
                     } else if (track is AudioTrack) {
                         track.setEnabled(true)
+                        try {
+                            track.setVolume(1.0)
+                        } catch (_: Exception) {
+                        }
+                        remoteAudioTrack = track
+                        _hasRemoteAudio.value = true
                     }
                 }
 
                 override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
-                override fun onIceConnectionChange(p0: PeerConnection.IceConnectionState?) {}
                 override fun onIceConnectionReceivingChange(p0: Boolean) {}
                 override fun onIceGatheringChange(p0: PeerConnection.IceGatheringState?) {}
                 override fun onIceCandidatesRemoved(p0: Array<out IceCandidate>?) {}
@@ -166,7 +225,15 @@ class WebRtcCallEngine(
                         it.setEnabled(true)
                         _remoteVideoTrack.value = it
                     }
-                    p0?.audioTracks?.firstOrNull()?.setEnabled(true)
+                    p0?.audioTracks?.firstOrNull()?.let {
+                        it.setEnabled(true)
+                        try {
+                            it.setVolume(1.0)
+                        } catch (_: Exception) {
+                        }
+                        remoteAudioTrack = it
+                        _hasRemoteAudio.value = true
+                    }
                 }
                 override fun onRemoveStream(p0: MediaStream?) {}
                 override fun onDataChannel(p0: DataChannel?) {}
@@ -184,7 +251,13 @@ class WebRtcCallEngine(
                     mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
                 }
                 val aSrc = pcf.createAudioSource(audioConstraints)
-                val aTrack = pcf.createAudioTrack("audio_$myUserId", aSrc).apply { setEnabled(true) }
+                val aTrack = pcf.createAudioTrack("audio_$myUserId", aSrc).apply {
+                    setEnabled(true)
+                    try {
+                        setVolume(1.0)
+                    } catch (_: Exception) {
+                    }
+                }
                 audioSource = aSrc
                 localAudioTrack = aTrack
                 pc.addTrack(aTrack, streamIds)
@@ -229,15 +302,22 @@ class WebRtcCallEngine(
                 if (disposed) return@collect
                 for (cand in list) {
                     if (cand.senderId == myUserId) continue
-                    if (!seenCandidateIds.add(cand.id)) continue
                     val ice = IceCandidate(cand.sdpMid, cand.sdpMLineIndex, cand.candidate)
-                    if (remoteDescSet) {
+                    val addNow = synchronized(iceLock) {
+                        if (!seenCandidateIds.add(cand.id)) {
+                            null
+                        } else if (remoteDescSet) {
+                            true
+                        } else {
+                            pendingRemoteCandidates.add(ice)
+                            false
+                        }
+                    }
+                    if (addNow == true) {
                         try {
                             pc.addIceCandidate(ice)
                         } catch (_: Exception) {
                         }
-                    } else {
-                        pendingRemoteCandidates.add(ice)
                     }
                 }
             }
@@ -245,21 +325,21 @@ class WebRtcCallEngine(
     }
 
     private fun handleSessionUpdate(pc: PeerConnection, session: CallSession) {
+        val alreadySet = synchronized(iceLock) { remoteDescSet }
+        if (alreadySet) return
         if (isCaller) {
-            if (!remoteDescSet && session.answerSdp.isNotBlank() && session.answerType.isNotBlank()) {
+            if (session.answerSdp.isNotBlank() && session.answerType.isNotBlank()) {
                 val type = SessionDescription.Type.fromCanonicalForm(session.answerType)
                 val desc = SessionDescription(type, session.answerSdp)
                 pc.setRemoteDescription(simpleSdpObserver("setRemoteAnswer") {
-                    remoteDescSet = true
                     flushPendingCandidates(pc)
                 }, desc)
             }
         } else {
-            if (!remoteDescSet && session.offerSdp.isNotBlank() && session.offerType.isNotBlank()) {
+            if (session.offerSdp.isNotBlank() && session.offerType.isNotBlank()) {
                 val type = SessionDescription.Type.fromCanonicalForm(session.offerType)
                 val desc = SessionDescription(type, session.offerSdp)
                 pc.setRemoteDescription(simpleSdpObserver("setRemoteOffer") {
-                    remoteDescSet = true
                     flushPendingCandidates(pc)
                     if (!answerSent) {
                         createAndSendAnswer(pc)
@@ -270,13 +350,18 @@ class WebRtcCallEngine(
     }
 
     private fun flushPendingCandidates(pc: PeerConnection) {
-        pendingRemoteCandidates.forEach {
+        val toAdd = synchronized(iceLock) {
+            remoteDescSet = true
+            val copy = pendingRemoteCandidates.toList()
+            pendingRemoteCandidates.clear()
+            copy
+        }
+        toAdd.forEach {
             try {
                 pc.addIceCandidate(it)
             } catch (_: Exception) {
             }
         }
-        pendingRemoteCandidates.clear()
     }
 
     private fun createAndSendOffer(pc: PeerConnection) {
@@ -289,6 +374,9 @@ class WebRtcCallEngine(
         pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (desc == null || disposed) return
+                if (desc.description.length > 23_000) {
+                    Log.w(TAG, "Offer SDP unusually large: ${desc.description.length} bytes")
+                }
                 pc.setLocalDescription(simpleSdpObserver("setLocalOffer") {
                     scope.launch {
                         repo.saveCallOffer(callId, desc.description, desc.type.canonicalForm())
@@ -311,6 +399,9 @@ class WebRtcCallEngine(
         pc.createAnswer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (desc == null || disposed) return
+                if (desc.description.length > 23_000) {
+                    Log.w(TAG, "Answer SDP unusually large: ${desc.description.length} bytes")
+                }
                 pc.setLocalDescription(simpleSdpObserver("setLocalAnswer") {
                     scope.launch {
                         repo.saveCallAnswer(callId, desc.description, desc.type.canonicalForm())
@@ -384,6 +475,7 @@ class WebRtcCallEngine(
         }
         _localVideoTrack.value = null
         _remoteVideoTrack.value = null
+        remoteAudioTrack = null
         try {
             videoSource?.dispose()
         } catch (_: Exception) {

@@ -274,12 +274,46 @@ class AppSoundPlayer(private val context: Context) {
 }
 
 /**
- * Posts real Android OS notifications with sound and vibration for messages, follows, and incoming calls.
+ * Shared thread-safe deduplicator so MainActivity and FriendSocialBackgroundService
+ * never post duplicate OS notifications or sounds for the same Firestore alert.
+ */
+object NotificationDeduper {
+    private val seenIds = mutableSetOf<String>()
+    private var currentUid: String? = null
+
+    @Synchronized
+    fun resetForUser(userId: String?) {
+        if (currentUid != userId) {
+            currentUid = userId
+            seenIds.clear()
+        }
+    }
+
+    @Synchronized
+    fun markSeen(notifId: String): Boolean {
+        if (seenIds.size > 400) {
+            seenIds.clear()
+        }
+        return seenIds.add(notifId)
+    }
+
+    @Volatile
+    var isAppInForeground: Boolean = false
+}
+
+/**
+ * Posts real Android OS notifications with sound, vibration, and tap-to-open chat deep-linking.
  */
 object LocalNotificationHelper {
     private const val CHANNEL_MESSAGES = "friend_social_messages"
     private const val CHANNEL_CALLS = "friend_social_calls"
-    private const val CALL_NOTIF_ID = 9001
+    const val CHANNEL_SYNC = "friend_social_sync"
+    const val CALL_NOTIF_ID = 9001
+    const val SYNC_NOTIF_ID = 9002
+
+    const val EXTRA_OPEN_CHAT_ID = "open_chat_id"
+    const val EXTRA_OPEN_USER_ID = "open_user_id"
+    const val EXTRA_OPEN_CALLS = "open_calls"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -320,8 +354,20 @@ object LocalNotificationHelper {
             )
         }
 
+        val syncChannel = NotificationChannel(
+            CHANNEL_SYNC,
+            "Background Alerts Service",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Keeps message and call alerts active while Friend Social runs in the background."
+            setShowBadge(false)
+            enableVibration(false)
+            setSound(null, null)
+        }
+
         nm.createNotificationChannel(msgChannel)
         nm.createNotificationChannel(callChannel)
+        nm.createNotificationChannel(syncChannel)
     }
 
     private fun canNotify(context: Context): Boolean {
@@ -332,19 +378,50 @@ object LocalNotificationHelper {
         }
     }
 
-    private fun openAppIntent(context: Context): PendingIntent {
+    private fun openAppIntent(
+        context: Context,
+        requestCode: Int,
+        chatId: String = "",
+        userId: String = "",
+        openCalls: Boolean = false
+    ): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            if (chatId.isNotBlank()) putExtra(EXTRA_OPEN_CHAT_ID, chatId)
+            if (userId.isNotBlank()) putExtra(EXTRA_OPEN_USER_ID, userId)
+            if (openCalls) putExtra(EXTRA_OPEN_CALLS, true)
         }
         return PendingIntent.getActivity(
             context,
-            0,
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
 
-    fun showActivityNotification(context: Context, id: Int, title: String, body: String, playSound: Boolean = true) {
+    fun buildBackgroundSyncNotification(context: Context): android.app.Notification {
+        ensureChannels(context)
+        return NotificationCompat.Builder(context, CHANNEL_SYNC)
+            .setSmallIcon(R.drawable.ic_app_logo_1797664103489)
+            .setContentTitle("Friend Social")
+            .setContentText("Ready for incoming messages & calls")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setOngoing(true)
+            .setSilent(true)
+            .setContentIntent(openAppIntent(context, requestCode = SYNC_NOTIF_ID))
+            .build()
+    }
+
+    fun showActivityNotification(
+        context: Context,
+        id: Int,
+        title: String,
+        body: String,
+        playSound: Boolean = true,
+        chatId: String = "",
+        userId: String = ""
+    ) {
         ensureChannels(context)
         if (!canNotify(context)) return
         val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
@@ -354,7 +431,14 @@ object LocalNotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
-            .setContentIntent(openAppIntent(context))
+            .setContentIntent(
+                openAppIntent(
+                    context = context,
+                    requestCode = id,
+                    chatId = chatId,
+                    userId = userId
+                )
+            )
         if (playSound) {
             builder.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
             builder.setVibrate(longArrayOf(0, 180, 100, 180))
@@ -371,6 +455,7 @@ object LocalNotificationHelper {
         ensureChannels(context)
         if (!canNotify(context)) return
         val typeLabel = if (callType == "video") "video" else "voice"
+        val callIntent = openAppIntent(context, requestCode = CALL_NOTIF_ID, openCalls = true)
         val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_app_logo_1797664103489)
             .setContentTitle("Incoming $typeLabel call")
@@ -381,7 +466,8 @@ object LocalNotificationHelper {
             .setAutoCancel(false)
             .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
             .setVibrate(longArrayOf(0, 500, 600, 500))
-            .setContentIntent(openAppIntent(context))
+            .setContentIntent(callIntent)
+            .setFullScreenIntent(callIntent, true)
         try {
             NotificationManagerCompat.from(context).notify(CALL_NOTIF_ID, builder.build())
         } catch (_: SecurityException) {

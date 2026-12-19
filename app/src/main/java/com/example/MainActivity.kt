@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -67,6 +68,8 @@ import com.example.data.ThemePreferences
 import com.example.data.UiState
 import com.example.media.AppSoundPlayer
 import com.example.media.LocalNotificationHelper
+import com.example.media.NotificationDeduper
+import com.example.service.FriendSocialBackgroundService
 import com.example.ui.components.CenteredLoading
 import com.example.ui.screens.ActiveCallOverlay
 import com.example.ui.screens.AdminPanelScreen
@@ -88,6 +91,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 private enum class MainTab(
@@ -114,19 +118,31 @@ private sealed interface SubRoute {
     data object AdminPanel : SubRoute
 }
 
+private data class NotificationDeepLink(
+    val chatId: String = "",
+    val userId: String = "",
+    val token: Long = System.nanoTime()
+)
+
 class MainActivity : ComponentActivity() {
+    private val pendingDeepLink = MutableStateFlow<NotificationDeepLink?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        captureDeepLink(intent)
         setContent {
             val context = LocalContext.current
             val prefs = remember { ThemePreferences(context.applicationContext) }
             val darkMode by prefs.darkModeFlow.collectAsStateWithLifecycle(initialValue = true)
+            val deepLink by pendingDeepLink.collectAsStateWithLifecycle()
             val scope = rememberCoroutineScope()
 
             FriendSocialTheme(darkTheme = darkMode) {
                 FriendSocialRoot(
                     darkMode = darkMode,
+                    deepLink = deepLink,
+                    onConsumeDeepLink = { pendingDeepLink.value = null },
                     onToggleDarkMode = { enabled ->
                         scope.launch { prefs.setDarkMode(enabled) }
                     }
@@ -134,11 +150,39 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureDeepLink(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        NotificationDeduper.isAppInForeground = true
+    }
+
+    override fun onPause() {
+        NotificationDeduper.isAppInForeground = false
+        super.onPause()
+    }
+
+    private fun captureDeepLink(intent: Intent?) {
+        val chatId = intent?.getStringExtra(LocalNotificationHelper.EXTRA_OPEN_CHAT_ID).orEmpty()
+        val userId = intent?.getStringExtra(LocalNotificationHelper.EXTRA_OPEN_USER_ID).orEmpty()
+        if (chatId.isNotBlank() || userId.isNotBlank()) {
+            pendingDeepLink.value = NotificationDeepLink(chatId = chatId, userId = userId)
+            intent?.removeExtra(LocalNotificationHelper.EXTRA_OPEN_CHAT_ID)
+            intent?.removeExtra(LocalNotificationHelper.EXTRA_OPEN_USER_ID)
+        }
+    }
 }
 
 @Composable
 private fun FriendSocialRoot(
     darkMode: Boolean,
+    deepLink: NotificationDeepLink?,
+    onConsumeDeepLink: () -> Unit,
     onToggleDarkMode: (Boolean) -> Unit
 ) {
     var showSplash by remember { mutableStateOf(true) }
@@ -170,6 +214,8 @@ private fun FriendSocialRoot(
                 email = user.email.orEmpty(),
                 displayName = user.displayName.orEmpty(),
                 darkMode = darkMode,
+                deepLink = deepLink,
+                onConsumeDeepLink = onConsumeDeepLink,
                 onToggleDarkMode = onToggleDarkMode
             )
         }
@@ -182,6 +228,8 @@ private fun AuthenticatedFriendSocialShell(
     email: String,
     displayName: String,
     darkMode: Boolean,
+    deepLink: NotificationDeepLink?,
+    onConsumeDeepLink: () -> Unit,
     onToggleDarkMode: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -236,16 +284,25 @@ private fun AuthenticatedFriendSocialShell(
         onDispose { soundPlayer.release() }
     }
 
-    // Track already-seen notifications so only newly arriving alerts pop sound + OS notification
+    // Keep background sync service alive while signed in so alerts & calls fire even when app is minimized
+    LaunchedEffect(currentUserId, notificationsEnabled) {
+        NotificationDeduper.resetForUser(currentUserId)
+        if (notificationsEnabled) {
+            FriendSocialBackgroundService.start(context.applicationContext)
+        } else {
+            FriendSocialBackgroundService.stop(context.applicationContext)
+        }
+    }
+
+    // Track already-seen notifications so only newly arriving alerts pop sound + OS notification (deduped with service)
     var initializedNotifs by remember(currentUserId) { mutableStateOf(false) }
-    val seenNotifIds = remember(currentUserId) { mutableSetOf<String>() }
     LaunchedEffect(notifications, notificationsEnabled, soundEnabled) {
         if (!initializedNotifs) {
-            notifications.forEach { seenNotifIds.add(it.id) }
+            notifications.forEach { NotificationDeduper.markSeen(it.id) }
             initializedNotifs = true
             return@LaunchedEffect
         }
-        val fresh = notifications.filter { !it.read && seenNotifIds.add(it.id) }
+        val fresh = notifications.filter { !it.read && NotificationDeduper.markSeen(it.id) }
         for (item in fresh) {
             if (item.actorId == currentUserId) continue
             if (item.kind == "call") continue // Call overlay handles ringing + call notification
@@ -253,19 +310,45 @@ private fun AuthenticatedFriendSocialShell(
                 soundPlayer.playMessageReceived()
             }
             if (notificationsEnabled) {
+                val resolvedChatId = when {
+                    item.chatId.isNotBlank() -> item.chatId
+                    item.kind == "message" && item.actorId.isNotBlank() -> {
+                        val pair = listOf(currentUserId, item.actorId).sorted()
+                        "${pair[0]}_${pair[1]}"
+                    }
+                    else -> ""
+                }
+                val targetUserId = if (resolvedChatId.isBlank() && item.actorId.isNotBlank()) item.actorId else ""
                 LocalNotificationHelper.showActivityNotification(
                     context = context,
                     id = item.id.hashCode(),
                     title = item.title.ifBlank { "Friend Social" },
                     body = item.body,
-                    playSound = soundEnabled
+                    playSound = soundEnabled,
+                    chatId = resolvedChatId,
+                    userId = targetUserId
                 )
             }
         }
     }
 
-    var selectedTab by remember { mutableStateOf(MainTab.HOME) }
+    // Default start screen = Reels as requested
+    var selectedTab by remember { mutableStateOf(MainTab.REELS) }
     var subRoute by remember { mutableStateOf<SubRoute>(SubRoute.None) }
+
+    // Automatically open exact chat or user profile when tapping a notification
+    LaunchedEffect(deepLink) {
+        val link = deepLink ?: return@LaunchedEffect
+        when {
+            link.chatId.isNotBlank() -> {
+                subRoute = SubRoute.Messages(initialChatId = link.chatId)
+            }
+            link.userId.isNotBlank() -> {
+                subRoute = SubRoute.UserProfile(userId = link.userId)
+            }
+        }
+        onConsumeDeepLink()
+    }
 
     LaunchedEffect(vm) {
         vm.toastMessage.collect { msg ->
@@ -274,6 +357,8 @@ private fun AuthenticatedFriendSocialShell(
     }
 
     val signOutAction = {
+        FriendSocialBackgroundService.stop(context.applicationContext)
+        NotificationDeduper.resetForUser(null)
         signOutUser(credentialManager, scope)
     }
 

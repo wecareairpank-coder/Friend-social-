@@ -907,7 +907,8 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                     me,
                     "group",
                     "Added to Group",
-                    "${me.fullName} added you to \"$cleanName\""
+                    "${me.fullName} added you to \"$cleanName\"",
+                    chatId = ref.id
                 )
             }
             Result.success(ref.id)
@@ -1025,8 +1026,9 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                     recipientId,
                     me,
                     if (chat.isGroup) "group_message" else "message",
-                    if (chat.isGroup) chat.groupName.ifBlank { "Group Message" } else "New Message",
-                    "${me.fullName}: ${trimmed.take(70)}"
+                    if (chat.isGroup) chat.groupName.ifBlank { "Group Message" } else me.fullName,
+                    trimmed.take(120),
+                    chatId = chat.id
                 )
             }
             Result.success(Unit)
@@ -1299,19 +1301,24 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
         actor: UserProfile,
         kind: String,
         title: String,
-        body: String
+        body: String,
+        chatId: String = ""
     ) {
         try {
+            val payload = mutableMapOf<String, Any>(
+                "actorId" to actor.userId,
+                "actorName" to actor.fullName,
+                "kind" to kind,
+                "title" to title.take(100),
+                "body" to body.take(300),
+                "read" to false,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            if (chatId.isNotBlank()) {
+                payload["chatId"] = chatId.take(128)
+            }
             db.collection("users").document(targetUserId).collection("notifications").document().set(
-                mapOf(
-                    "actorId" to actor.userId,
-                    "actorName" to actor.fullName,
-                    "kind" to kind,
-                    "title" to title.take(100),
-                    "body" to body.take(300),
-                    "read" to false,
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
+                payload
             ).await()
         } catch (_: Exception) {
             // Best-effort notification delivery

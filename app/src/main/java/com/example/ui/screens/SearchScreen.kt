@@ -123,110 +123,66 @@ fun SearchScreen(
                         color = MaterialTheme.colorScheme.surface,
                         shape = RoundedCornerShape(18.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenUserProfile(user.userId) }
+                            .testTag("open_profile_${user.username}")
                     ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clickable { onOpenUserProfile(user.userId) }
-                                        .testTag("open_profile_${user.username}")
-                                ) {
-                                    LuxuryAvatar(
-                                        name = user.fullName,
-                                        imageUrl = user.avatarUrl,
-                                        avatarBase64 = user.avatarBase64,
-                                        size = 48.dp,
-                                        ringActive = user.verified
-                                    )
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(user.fullName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            if (user.verified) {
-                                                Spacer(Modifier.width(4.dp))
-                                                VerifiedBadge()
-                                            }
-                                            if (user.accountPrivacy == "private") {
-                                                Spacer(Modifier.width(4.dp))
-                                                Icon(Icons.Default.Lock, contentDescription = "Private", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            }
-                                        }
-                                        Text("@${user.username} • ${user.followersCount} followers", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LuxuryAvatar(
+                                name = user.fullName,
+                                imageUrl = user.avatarUrl,
+                                avatarBase64 = user.avatarBase64,
+                                size = 48.dp,
+                                ringActive = user.verified
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(user.fullName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (user.verified) {
+                                        Spacer(Modifier.width(4.dp))
+                                        VerifiedBadge()
+                                    }
+                                    if (user.accountPrivacy == "private") {
+                                        Spacer(Modifier.width(4.dp))
+                                        Icon(Icons.Default.Lock, contentDescription = "Private", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
-
-                                if (isFollowing || isRequested) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            scope.launch {
-                                                vm.socialRepo.unfollowUser(user.userId, isFollowing)
-                                                    .onSuccess { vm.emitMessage(if (isRequested) "Request cancelled" else "Unfollowed @${user.username}") }
-                                                    .onFailure { vm.emitMessage(it.localizedMessage ?: "Action failed") }
-                                            }
-                                        },
-                                        modifier = Modifier.height(48.dp)
-                                    ) {
-                                        Text(if (isRequested) "Requested" else "Following")
-                                    }
-                                } else {
-                                    Button(
-                                        onClick = {
-                                            scope.launch {
-                                                vm.socialRepo.followOrRequestUser(user, myProfile)
-                                                    .onSuccess { st ->
-                                                        vm.emitMessage(if (st == "requested") "Follow request sent" else "Following @${user.username}")
-                                                    }
-                                                    .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to follow user") }
-                                            }
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                        modifier = Modifier.height(48.dp)
-                                    ) {
-                                        Text(if (user.accountPrivacy == "private") "Request" else "Follow")
-                                    }
-                                }
+                                Text("@${user.username} • ${user.followersCount} followers", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-
-                            if (user.bio.isNotBlank()) {
-                                Spacer(Modifier.height(8.dp))
-                                Text(user.bio, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
-
-                            Spacer(Modifier.height(6.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                IconButton(
+                            Spacer(Modifier.width(8.dp))
+                            if (isFollowing || isRequested) {
+                                OutlinedButton(
                                     onClick = {
                                         scope.launch {
-                                            vm.socialRepo.openOrCreateChat(myProfile, user)
-                                                .onSuccess { chatId -> onOpenChatWith(chatId) }
-                                                .onFailure { vm.emitMessage(it.localizedMessage ?: "Unable to open chat right now") }
+                                            vm.socialRepo.unfollowUser(user.userId, isFollowing)
+                                                .onSuccess { vm.emitMessage(if (isRequested) "Request cancelled" else "Unfollowed @${user.username}") }
+                                                .onFailure { vm.emitMessage(it.localizedMessage ?: "Action failed") }
                                         }
                                     },
-                                    modifier = Modifier.testTag("message_user_${user.username}")
+                                    modifier = Modifier.height(48.dp)
                                 ) {
-                                    Icon(Icons.Default.ChatBubbleOutline, contentDescription = "Message user")
+                                    Text(if (isRequested) "Requested" else "Following")
                                 }
-                                IconButton(onClick = { onStartCall(user, "voice") }) {
-                                    Icon(Icons.Default.Call, contentDescription = "Voice call")
-                                }
-                                IconButton(onClick = { onStartCall(user, "video") }) {
-                                    Icon(Icons.Default.Videocam, contentDescription = "Video call")
-                                }
-                                Spacer(Modifier.weight(1f))
-                                IconButton(onClick = { reportTarget = user }) {
-                                    Icon(Icons.Default.Flag, contentDescription = "Report user", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                IconButton(onClick = {
-                                    scope.launch {
-                                        vm.socialRepo.blockUser(user.userId)
-                                            .onSuccess { vm.emitMessage("Blocked @${user.username}") }
-                                            .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to block user") }
-                                    }
-                                }) {
-                                    Icon(Icons.Default.Block, contentDescription = "Block user", tint = MaterialTheme.colorScheme.error)
+                            } else {
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            vm.socialRepo.followOrRequestUser(user, myProfile)
+                                                .onSuccess { st ->
+                                                    vm.emitMessage(if (st == "requested") "Follow request sent" else "Following @${user.username}")
+                                                }
+                                                .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to follow user") }
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text(if (user.accountPrivacy == "private") "Request" else "Follow")
                                 }
                             }
                         }

@@ -244,6 +244,7 @@ data class NotificationItem(
     @DocumentId val id: String = "",
     val actorId: String = "",
     val actorName: String = "",
+    val chatId: String = "",
     val kind: String = "info",
     val title: String = "",
     val body: String = "",

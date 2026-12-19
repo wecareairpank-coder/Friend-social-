@@ -205,6 +205,7 @@ service cloud.firestore {
     function isValidNotification(data) {
       return data.actorId is string && isValidId(data.actorId) &&
              optStr(data, 'actorName', 80) &&
+             optStr(data, 'chatId', 128) &&
              data.kind is string && data.kind.size() >= 1 && data.kind.size() <= 40 &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
              data.body is string && data.body.size() >= 1 && data.body.size() <= 300 &&
