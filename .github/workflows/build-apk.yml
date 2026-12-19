@@ -80,6 +80,30 @@ jobs:
           fi
           echo "Temporary debug keystore is ready for this runner."
 
+      - name: Prepare google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          GS_PATH="app/google-services.json"
+          if [ -f "$GS_PATH" ] && [ -s "$GS_PATH" ]; then
+            echo "Using existing $GS_PATH from repository."
+          elif [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
+            mkdir -p app
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > "$GS_PATH"
+            echo "Created $GS_PATH from GOOGLE_SERVICES_JSON secret."
+          else
+            echo "::error::Missing $GS_PATH and GOOGLE_SERVICES_JSON secret is not set. Add app/google-services.json to the repository or configure the GOOGLE_SERVICES_JSON GitHub Actions secret."
+            exit 1
+          fi
+          if ! command -v jq >/dev/null 2>&1; then
+            echo "jq not found; skipping detailed JSON validation."
+          elif ! jq -e 'any(.client[]?; .client_info.android_client_info.package_name == "com.aistudio.friendsocial.krtvpx" and any(.oauth_client[]?; .client_type == 3))' "$GS_PATH" >/dev/null; then
+            echo "::error::$GS_PATH is invalid or missing a client_type 3 OAuth entry for com.aistudio.friendsocial.krtvpx (required to generate default_web_client_id)."
+            exit 1
+          fi
+          echo "Verified $GS_PATH contains OAuth client configuration for com.aistudio.friendsocial.krtvpx."
+
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace --no-daemon
 
