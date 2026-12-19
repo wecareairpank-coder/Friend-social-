@@ -390,8 +390,11 @@ fun HomeScreen(
     }
 
     activeStatusViewer?.let { story ->
+        val storyAuthor = usersById[story.authorId]
         StatusViewerDialog(
             story = story,
+            authorAvatarUrl = storyAuthor?.avatarUrl.orEmpty(),
+            authorAvatarBase64 = storyAuthor?.avatarBase64.orEmpty(),
             isMine = story.authorId == myProfile.userId,
             onViewed = {
                 scope.launch { vm.socialRepo.recordStatusView(story.id, myProfile.username) }
@@ -654,6 +657,8 @@ private fun CreatePostOrStorySheet(
 @Composable
 private fun StatusViewerDialog(
     story: StatusStory,
+    authorAvatarUrl: String,
+    authorAvatarBase64: String,
     isMine: Boolean,
     onViewed: () -> Unit,
     onDelete: () -> Unit,
@@ -684,7 +689,13 @@ private fun StatusViewerDialog(
                 modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(20.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                LuxuryAvatar(name = story.authorName.ifBlank { story.authorUsername }, size = 40.dp, ringActive = true)
+                LuxuryAvatar(
+                    name = story.authorName.ifBlank { story.authorUsername },
+                    imageUrl = authorAvatarUrl,
+                    avatarBase64 = authorAvatarBase64,
+                    size = 40.dp,
+                    ringActive = true
+                )
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text("@${story.authorUsername}", style = MaterialTheme.typography.titleMedium, color = Color.White)

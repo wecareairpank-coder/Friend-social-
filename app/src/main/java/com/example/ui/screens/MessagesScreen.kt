@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -31,19 +33,25 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -51,7 +59,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,24 +72,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChatMessage
 import com.example.data.ChatThread
 import com.example.data.UserProfile
+import com.example.media.VoiceLimits
+import com.example.media.VoiceNotePlayer
+import com.example.media.VoiceNoteRecorder
 import com.example.media.compressImageUriToBase64
 import com.example.media.rememberBase64Image
+import com.example.ui.components.CenteredLoading
 import com.example.ui.components.EmptyLuxuryState
 import com.example.ui.components.LuxuryAvatar
 import com.example.ui.components.ScreenBackHeader
 import com.example.ui.components.formatRelativeTime
 import com.example.ui.theme.ChampagneGold
+import com.example.ui.theme.CrimsonAlert
+import com.example.ui.theme.ObsidianBg
 import com.example.ui.viewmodel.FriendSocialViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -87,14 +109,33 @@ fun MessagesScreen(
     onBack: () -> Unit,
     onStartCall: (UserProfile, String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     val chats by vm.chats.collectAsStateWithLifecycle()
     val users by vm.activeUsers.collectAsStateWithLifecycle()
     val blockedIds by vm.blockedIds.collectAsStateWithLifecycle()
     var activeChatId by remember(initialChatId) { mutableStateOf(initialChatId) }
     var searchQuery by remember { mutableStateOf("") }
     var showCreateGroupSheet by remember { mutableStateOf(false) }
+    var showNewDmSheet by remember { mutableStateOf(false) }
 
     val activeChat = chats.firstOrNull { it.id == activeChatId }
+
+    // Wait briefly if navigating straight from Search after creating a brand-new chat doc
+    if (activeChatId != null && activeChat == null) {
+        var timedOut by remember(activeChatId) { mutableStateOf(false) }
+        LaunchedEffect(activeChatId) {
+            delay(3500L)
+            timedOut = true
+        }
+        BackHandler { activeChatId = null }
+        if (!timedOut) {
+            Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                ScreenBackHeader(title = "Opening Chat…", onBack = { activeChatId = null })
+                CenteredLoading("Syncing conversation…")
+            }
+            return
+        }
+    }
 
     if (activeChat != null) {
         ChatConversationScreen(
@@ -118,9 +159,15 @@ fun MessagesScreen(
     ) {
         ScreenBackHeader(
             title = "Messages",
-            subtitle = "Real-time 1-to-1 & Group chat",
+            subtitle = "Real-time 1-to-1, Voice & Group chat",
             onBack = onBack,
             actions = {
+                IconButton(
+                    onClick = { showNewDmSheet = true },
+                    modifier = Modifier.testTag("new_dm_button")
+                ) {
+                    Icon(Icons.Default.PersonAdd, contentDescription = "New Direct Message", tint = MaterialTheme.colorScheme.primary)
+                }
                 IconButton(
                     onClick = { showCreateGroupSheet = true },
                     modifier = Modifier.testTag("create_group_button")
@@ -158,13 +205,8 @@ fun MessagesScreen(
         val filtered = remember(chats, searchQuery, myProfile.userId) {
             val q = searchQuery.trim().lowercase()
             chats.filter { c ->
-                val title = if (c.isGroup) {
-                    c.groupName
-                } else {
-                    val otherId = c.memberUids.firstOrNull { it != myProfile.userId } ?: ""
-                    c.memberNames[otherId] ?: ""
-                }
                 val otherId = c.memberUids.firstOrNull { it != myProfile.userId } ?: ""
+                val title = if (c.isGroup) c.groupName else (c.memberNames[otherId] ?: "")
                 val handle = c.memberUsernames[otherId] ?: ""
                 q.isBlank() || title.lowercase().contains(q) || handle.lowercase().contains(q) || c.lastMessage.lowercase().contains(q)
             }
@@ -174,12 +216,19 @@ fun MessagesScreen(
             EmptyLuxuryState(
                 icon = Icons.Default.ChatBubbleOutline,
                 title = "No conversations yet",
-                description = "Start a group chat right here or visit Search to message a creator.",
+                description = "Start a 1-to-1 chat with any friend or create a group chat right here.",
                 action = {
-                    Button(onClick = { showCreateGroupSheet = true }) {
-                        Icon(Icons.Default.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Create Group Chat")
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(onClick = { showNewDmSheet = true }) {
+                            Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("New Chat")
+                        }
+                        OutlinedButton(onClick = { showCreateGroupSheet = true }) {
+                            Icon(Icons.Default.GroupAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("New Group")
+                        }
                     }
                 }
             )
@@ -260,6 +309,25 @@ fun MessagesScreen(
         }
     }
 
+    if (showNewDmSheet) {
+        NewDirectMessageSheet(
+            availableUsers = users.filter { it.userId != myProfile.userId && it.userId !in blockedIds },
+            onDismiss = { showNewDmSheet = false },
+            onSelectUser = { target ->
+                scope.launch {
+                    vm.socialRepo.openOrCreateChat(myProfile, target)
+                        .onSuccess { newChatId ->
+                            showNewDmSheet = false
+                            activeChatId = newChatId
+                        }
+                        .onFailure {
+                            vm.emitMessage(it.localizedMessage ?: "Failed to start chat")
+                        }
+                }
+            }
+        )
+    }
+
     if (showCreateGroupSheet) {
         CreateGroupSheet(
             vm = vm,
@@ -271,6 +339,66 @@ fun MessagesScreen(
                 activeChatId = newChatId
             }
         )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NewDirectMessageSheet(
+    availableUsers: List<UserProfile>,
+    onDismiss: () -> Unit,
+    onSelectUser: (UserProfile) -> Unit
+) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(availableUsers, query) {
+        val q = query.trim().lowercase()
+        if (q.isBlank()) availableUsers
+        else availableUsers.filter { it.fullName.lowercase().contains(q) || it.username.lowercase().contains(q) }
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("Start a New Chat", style = MaterialTheme.typography.headlineSmall)
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Search friend by name or @username") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (filtered.isEmpty()) {
+                Text("No users found.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            } else {
+                LazyColumn(
+                    modifier = Modifier.height(260.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(filtered, key = { it.userId }) { u ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSelectUser(u) }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LuxuryAvatar(name = u.fullName, imageUrl = u.avatarUrl, avatarBase64 = u.avatarBase64, size = 40.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(u.fullName, style = MaterialTheme.typography.titleMedium)
+                                Text("@${u.username}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
+                            Icon(Icons.Default.ChatBubbleOutline, contentDescription = "Message", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
     }
 }
 
@@ -386,6 +514,7 @@ private fun ChatConversationScreen(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val usersById = remember(allUsers) { allUsers.associateBy { it.userId } }
     val otherId = chat.memberUids.firstOrNull { it != myProfile.userId } ?: ""
     val headerTitle = if (chat.isGroup) chat.groupName.ifBlank { "Group Chat" } else (otherProfile?.fullName ?: chat.memberNames[otherId] ?: "Member")
     val headerSubtitle = if (chat.isGroup) {
@@ -399,6 +528,86 @@ private fun ChatConversationScreen(
     var draft by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var showGroupInfo by remember { mutableStateOf(false) }
+
+    // Real High-Clarity Voice Note Recorder & Player
+    val voiceRecorder = remember { VoiceNoteRecorder(context) }
+    val voicePlayer = remember { VoiceNotePlayer(context) }
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var voiceSeconds by remember { mutableLongStateOf(0L) }
+    var sendingVoice by remember { mutableStateOf(false) }
+    val voiceBars = remember { mutableStateListOf<Float>().apply { repeat(18) { add(0.18f) } } }
+
+    var playingMsgId by remember { mutableStateOf<String?>(null) }
+    var playProgress by remember { mutableFloatStateOf(0f) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            voiceRecorder.cancel()
+            voicePlayer.stop()
+        }
+    }
+
+    // Track real live audio waveform & timer while recording
+    LaunchedEffect(isRecordingVoice) {
+        if (isRecordingVoice) {
+            voiceSeconds = 0L
+            var ticks = 0
+            while (isRecordingVoice && voiceSeconds < VoiceLimits.MAX_DURATION_SEC) {
+                delay(180L)
+                ticks++
+                val amp = voiceRecorder.getNormalizedAmplitude()
+                if (voiceBars.size >= 18) voiceBars.removeAt(0)
+                voiceBars.add(amp)
+                if (ticks % 5 == 0) {
+                    voiceSeconds++
+                }
+            }
+            if (isRecordingVoice && voiceSeconds >= VoiceLimits.MAX_DURATION_SEC) {
+                isRecordingVoice = false
+                sendingVoice = true
+                voiceRecorder.stopAndEncode()
+                    .onSuccess { note ->
+                        vm.socialRepo.sendMessage(
+                            chat = chat,
+                            me = myProfile,
+                            body = "Voice message (${note.durationSec}s)",
+                            kind = "voice",
+                            audioBase64 = note.base64,
+                            audioDurationSec = note.durationSec
+                        ).onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to send voice message") }
+                    }
+                    .onFailure { vm.emitMessage(it.localizedMessage ?: "Voice note failed") }
+                sendingVoice = false
+            }
+        }
+    }
+
+    // Update active voice playback progress bar
+    LaunchedEffect(playingMsgId) {
+        while (playingMsgId != null) {
+            playProgress = voicePlayer.progress()
+            delay(150L)
+        }
+        playProgress = 0f
+    }
+
+    fun startVoiceRecording() {
+        voicePlayer.stop()
+        playingMsgId = null
+        voiceRecorder.start()
+            .onSuccess { isRecordingVoice = true }
+            .onFailure { vm.emitMessage(it.localizedMessage ?: "Could not start microphone recording") }
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startVoiceRecording()
+        } else {
+            vm.emitMessage("Microphone permission is required to record voice messages.")
+        }
+    }
 
     val photoLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -456,6 +665,8 @@ private fun ChatConversationScreen(
                 val isMine = msg.senderId == myProfile.userId
                 val msgImage = rememberBase64Image(msg.thumbnailBase64)
                 val senderLabel = msg.senderName.ifBlank { chat.memberNames[msg.senderId] ?: "Member" }
+                val isVoice = msg.kind == "voice" && !msg.deleted
+                val isThisPlaying = playingMsgId == msg.id
 
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = if (isMine) Alignment.CenterEnd else Alignment.CenterStart) {
                     Surface(
@@ -467,7 +678,7 @@ private fun ChatConversationScreen(
                             bottomStart = if (isMine) 18.dp else 4.dp,
                             bottomEnd = if (isMine) 4.dp else 18.dp
                         ),
-                        modifier = Modifier.widthIn(max = 280.dp)
+                        modifier = Modifier.widthIn(max = 286.dp)
                     ) {
                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                             if (chat.isGroup && !isMine) {
@@ -504,7 +715,57 @@ private fun ChatConversationScreen(
                                         .clip(RoundedCornerShape(10.dp))
                                 )
                             }
-                            Text(msg.body, style = MaterialTheme.typography.bodyMedium)
+                            if (isVoice && msg.audioBase64.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.widthIn(min = 190.dp).padding(vertical = 2.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = {
+                                            if (isThisPlaying) {
+                                                voicePlayer.stop()
+                                                playingMsgId = null
+                                            } else {
+                                                playingMsgId = msg.id
+                                                voicePlayer.playBase64(
+                                                    messageId = msg.id,
+                                                    base64 = msg.audioBase64,
+                                                    onCompletion = { playingMsgId = null },
+                                                    onError = { err ->
+                                                        playingMsgId = null
+                                                        vm.emitMessage(err)
+                                                    }
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isMine) ObsidianBg.copy(alpha = 0.25f) else ChampagneGold.copy(alpha = 0.22f))
+                                    ) {
+                                        Icon(
+                                            if (isThisPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = if (isThisPlaying) "Pause voice note" else "Play voice note",
+                                            tint = if (isMine) MaterialTheme.colorScheme.onPrimary else ChampagneGold
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        LinearProgressIndicator(
+                                            progress = { if (isThisPlaying) playProgress else 0f },
+                                            color = if (isMine) MaterialTheme.colorScheme.onPrimary else ChampagneGold,
+                                            trackColor = if (isMine) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.28f) else MaterialTheme.colorScheme.outline,
+                                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp))
+                                        )
+                                        Text(
+                                            "Voice • ${msg.audioDurationSec.coerceAtLeast(1L)}s • HD AAC",
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(msg.body, style = MaterialTheme.typography.bodyMedium)
+                            }
                             Spacer(Modifier.height(2.dp))
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
@@ -523,6 +784,10 @@ private fun ChatConversationScreen(
                                         Icons.Default.Delete,
                                         contentDescription = "Delete message",
                                         modifier = Modifier.size(14.dp).clickable {
+                                            if (isThisPlaying) {
+                                                voicePlayer.stop()
+                                                playingMsgId = null
+                                            }
                                             scope.launch { vm.socialRepo.deleteMessage(chat.id, msg.id) }
                                         }
                                     )
@@ -561,42 +826,121 @@ private fun ChatConversationScreen(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = {
-                photoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }) {
-                Icon(Icons.Default.PhotoLibrary, contentDescription = "Send photo", tint = MaterialTheme.colorScheme.primary)
-            }
-            IconButton(onClick = {
-                scope.launch {
-                    vm.socialRepo.sendMessage(chat, myProfile, "Voice note recorded", kind = "voice")
-                }
-            }) {
-                Icon(Icons.Default.Mic, contentDescription = "Send voice message", tint = MaterialTheme.colorScheme.primary)
-            }
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it.take(1500) },
-                placeholder = { Text("Write a message…") },
-                singleLine = true,
+        // Composer OR Live Voice Recording Bar
+        if (isRecordingVoice || sendingVoice) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
                 shape = RoundedCornerShape(24.dp),
-                modifier = Modifier.weight(1f).testTag("chat_message_input")
-            )
-            IconButton(onClick = {
-                if (draft.isBlank()) return@IconButton
-                val text = draft
-                val preview = replyTarget?.body ?: ""
-                draft = ""
-                replyTarget = null
-                scope.launch {
-                    vm.socialRepo.sendMessage(chat, myProfile, text, replyPreview = preview)
-                        .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to send") }
+                border = BorderStroke(1.dp, CrimsonAlert.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconButton(
+                        enabled = !sendingVoice,
+                        onClick = {
+                            isRecordingVoice = false
+                            voiceRecorder.cancel()
+                        }
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Cancel voice note", tint = CrimsonAlert)
+                    }
+                    Icon(Icons.Default.GraphicEq, contentDescription = null, tint = CrimsonAlert, modifier = Modifier.size(20.dp))
+                    Text(
+                        if (sendingVoice) "Sending…" else "0:${voiceSeconds.toString().padStart(2, '0')}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = CrimsonAlert
+                    )
+                    Row(
+                        modifier = Modifier.weight(1f).height(26.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        voiceBars.forEach { level ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height((level * 24f).coerceAtLeast(4f).dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(ChampagneGold)
+                            )
+                        }
+                    }
+                    IconButton(
+                        enabled = !sendingVoice,
+                        onClick = {
+                            isRecordingVoice = false
+                            sendingVoice = true
+                            scope.launch {
+                                voiceRecorder.stopAndEncode()
+                                    .onSuccess { note ->
+                                        vm.socialRepo.sendMessage(
+                                            chat = chat,
+                                            me = myProfile,
+                                            body = "Voice message (${note.durationSec}s)",
+                                            kind = "voice",
+                                            audioBase64 = note.base64,
+                                            audioDurationSec = note.durationSec
+                                        ).onFailure {
+                                            vm.emitMessage(it.localizedMessage ?: "Failed to send voice note")
+                                        }
+                                    }
+                                    .onFailure {
+                                        vm.emitMessage(it.localizedMessage ?: "Voice note was too short")
+                                    }
+                                sendingVoice = false
+                            }
+                        },
+                        modifier = Modifier.size(48.dp).clip(CircleShape).background(ChampagneGold)
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = "Stop and send voice note", tint = ObsidianBg)
+                    }
                 }
-            }, modifier = Modifier.testTag("chat_send_button")) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message", tint = MaterialTheme.colorScheme.primary)
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = {
+                    photoLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = "Send photo", tint = MaterialTheme.colorScheme.primary)
+                }
+                IconButton(
+                    onClick = {
+                        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                        if (granted) startVoiceRecording()
+                        else audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    modifier = Modifier.testTag("chat_voice_record_button")
+                ) {
+                    Icon(Icons.Default.Mic, contentDescription = "Record voice message", tint = ChampagneGold)
+                }
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it.take(1500) },
+                    placeholder = { Text("Write a message…") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier.weight(1f).testTag("chat_message_input")
+                )
+                IconButton(onClick = {
+                    if (draft.isBlank()) return@IconButton
+                    val text = draft
+                    val preview = replyTarget?.body ?: ""
+                    draft = ""
+                    replyTarget = null
+                    scope.launch {
+                        vm.socialRepo.sendMessage(chat, myProfile, text, replyPreview = preview)
+                            .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to send") }
+                    }
+                }, modifier = Modifier.testTag("chat_send_button")) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send message", tint = MaterialTheme.colorScheme.primary)
+                }
             }
         }
     }
@@ -635,10 +979,16 @@ private fun ChatConversationScreen(
                 Text("Members", style = MaterialTheme.typography.titleMedium)
                 LazyColumn(modifier = Modifier.height(160.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(chat.memberUids, key = { it }) { uid ->
-                        val name = chat.memberNames[uid] ?: "Member"
-                        val handle = chat.memberUsernames[uid] ?: ""
+                        val profile = usersById[uid]
+                        val name = profile?.fullName ?: chat.memberNames[uid] ?: "Member"
+                        val handle = profile?.username ?: chat.memberUsernames[uid] ?: ""
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            LuxuryAvatar(name = name, size = 34.dp)
+                            LuxuryAvatar(
+                                name = name,
+                                imageUrl = profile?.avatarUrl.orEmpty(),
+                                avatarBase64 = profile?.avatarBase64.orEmpty(),
+                                size = 34.dp
+                            )
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(name, style = MaterialTheme.typography.titleSmall)
@@ -664,6 +1014,7 @@ private fun ChatConversationScreen(
                                     scope.launch {
                                         vm.socialRepo.addMembersToGroup(chat, myProfile, listOf(u))
                                             .onSuccess { vm.emitMessage("Added @${u.username}") }
+                                            .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to add member") }
                                     }
                                 }) {
                                     Icon(Icons.Default.PersonAdd, contentDescription = "Add member", tint = ChampagneGold)

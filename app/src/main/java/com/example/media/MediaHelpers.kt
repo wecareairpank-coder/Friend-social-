@@ -40,6 +40,7 @@ object MediaLimits {
     const val MAX_SYNC_VIDEO_BYTES = CHUNK_RAW_BYTES * MAX_CHUNKS
     const val MAX_THUMB_BASE64_LEN = 180_000
     const val MAX_AVATAR_BASE64_LEN = 140_000
+    const val MAX_COVER_BASE64_LEN = 190_000
 }
 
 data class VideoMetadata(
@@ -157,6 +158,8 @@ fun VideoPlayerSurface(
     speed: Float,
     trimStartSec: Long = 0L,
     trimEndSec: Long = 0L,
+    filterName: String = "Original",
+    filterIntensity: Float = 1f,
     modifier: Modifier = Modifier,
     onReady: () -> Unit = {},
     onError: () -> Unit = {}
@@ -264,6 +267,7 @@ fun VideoPlayerSurface(
         },
         update = { tv ->
             viewRef = tv
+            CameraFilters.applyToView(tv, CameraFilters.byId(filterName), filterIntensity)
             if (videoW > 0 && videoH > 0) {
                 applyCenterCrop(tv, videoW, videoH)
             }

@@ -153,7 +153,8 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
         lastName: String,
         bio: String,
         privacy: String,
-        avatarBase64: String? = null
+        avatarBase64: String? = null,
+        coverBase64: String? = null
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         val newUsername = normalizeUsername(newUsernameRaw)
@@ -171,26 +172,34 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
             if (avatarBase64 != null) {
                 updates["avatarBase64"] = avatarBase64.take(MediaLimits.MAX_AVATAR_BASE64_LEN)
             }
+            if (coverBase64 != null) {
+                updates["coverBase64"] = coverBase64.take(MediaLimits.MAX_COVER_BASE64_LEN)
+            }
 
             val userRef = db.collection("users").document(uid)
             if (newUsername != currentProfile.username) {
                 val newRef = db.collection("usernames").document(newUsername)
-                val oldRef = db.collection("usernames").document(currentProfile.username)
+                val oldRef = if (currentProfile.username.isNotBlank()) db.collection("usernames").document(currentProfile.username) else null
                 updates["username"] = newUsername
                 db.runTransaction { tx ->
                     val existing = tx.get(newRef)
+                    val oldSnap = if (oldRef != null) tx.get(oldRef) else null
                     if (existing.exists() && existing.getString("userId") != uid) {
                         throw IllegalStateException("Username @$newUsername is already taken.")
                     }
-                    tx.set(
-                        newRef,
-                        mapOf(
-                            "userId" to uid,
-                            "username" to newUsername,
-                            "createdAt" to FieldValue.serverTimestamp()
+                    if (!existing.exists()) {
+                        tx.set(
+                            newRef,
+                            mapOf(
+                                "userId" to uid,
+                                "username" to newUsername,
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    )
-                    if (currentProfile.username.isNotBlank()) tx.delete(oldRef)
+                    }
+                    if (oldRef != null && oldSnap != null && oldSnap.exists() && oldSnap.getString("userId") == uid) {
+                        tx.delete(oldRef)
+                    }
                     tx.update(userRef, updates)
                 }.await()
             } else {
@@ -499,6 +508,7 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
         hashtags: String,
         musicTrack: String,
         filterName: String,
+        filterIntensity: Double = 1.0,
         overlayText: String,
         speedLabel: String,
         durationSec: Long,
@@ -550,6 +560,7 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                     "hashtags" to hashtags.trim().take(200),
                     "musicTrack" to musicTrack.trim().take(120),
                     "filterName" to filterName.take(40),
+                    "filterIntensity" to filterIntensity.coerceIn(0.0, 1.0),
                     "videoUrl" to videoUrl.trim().take(1000),
                     "localVideoPath" to localVideoPath.take(500),
                     "thumbnailBase64" to thumbnailBase64.take(210_000),
@@ -827,6 +838,7 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
 
     suspend fun openOrCreateChat(me: UserProfile, other: UserProfile): Result<String> {
         val uid = requireUserId()
+        if (uid == other.userId) return Result.failure(IllegalArgumentException("You cannot message yourself."))
         val sorted = listOf(uid, other.userId).sorted()
         val chatId = "${sorted[0]}_${sorted[1]}"
         return try {
@@ -968,7 +980,9 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
         kind: String = "text",
         replyPreview: String = "",
         forwarded: Boolean = false,
-        thumbnailBase64: String = ""
+        thumbnailBase64: String = "",
+        audioBase64: String = "",
+        audioDurationSec: Long = 0L
     ): Result<Unit> {
         val uid = requireUserId()
         return try {
@@ -987,6 +1001,8 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                     "body" to trimmed.take(1500),
                     "replyPreview" to replyPreview.take(200),
                     "thumbnailBase64" to thumbnailBase64.take(210_000),
+                    "audioBase64" to audioBase64.take(580_000),
+                    "audioDurationSec" to audioDurationSec.coerceIn(0L, 120L),
                     "forwarded" to forwarded,
                     "seen" to false,
                     "deleted" to false,
@@ -1047,6 +1063,7 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
 
     suspend fun startCall(me: UserProfile, target: UserProfile, callType: String): Result<String> {
         val uid = requireUserId()
+        if (uid == target.userId) return Result.failure(IllegalArgumentException("You cannot call yourself."))
         return try {
             val ref = db.collection("calls").document()
             ref.set(

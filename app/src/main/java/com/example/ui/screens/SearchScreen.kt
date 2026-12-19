@@ -154,6 +154,7 @@ fun SearchScreen(
                                             scope.launch {
                                                 vm.socialRepo.unfollowUser(user.userId, isFollowing)
                                                     .onSuccess { vm.emitMessage(if (isRequested) "Request cancelled" else "Unfollowed @${user.username}") }
+                                                    .onFailure { vm.emitMessage(it.localizedMessage ?: "Action failed") }
                                             }
                                         },
                                         modifier = Modifier.height(48.dp)
@@ -168,6 +169,7 @@ fun SearchScreen(
                                                     .onSuccess { st ->
                                                         vm.emitMessage(if (st == "requested") "Follow request sent" else "Following @${user.username}")
                                                     }
+                                                    .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to follow user") }
                                             }
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
@@ -185,12 +187,16 @@ fun SearchScreen(
 
                             Spacer(Modifier.height(6.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                IconButton(onClick = {
-                                    scope.launch {
-                                        vm.socialRepo.openOrCreateChat(myProfile, user)
-                                            .onSuccess { chatId -> onOpenChatWith(chatId) }
-                                    }
-                                }) {
+                                IconButton(
+                                    onClick = {
+                                        scope.launch {
+                                            vm.socialRepo.openOrCreateChat(myProfile, user)
+                                                .onSuccess { chatId -> onOpenChatWith(chatId) }
+                                                .onFailure { vm.emitMessage(it.localizedMessage ?: "Unable to open chat right now") }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("message_user_${user.username}")
+                                ) {
                                     Icon(Icons.Default.ChatBubbleOutline, contentDescription = "Message user")
                                 }
                                 IconButton(onClick = { onStartCall(user, "voice") }) {
@@ -207,6 +213,7 @@ fun SearchScreen(
                                     scope.launch {
                                         vm.socialRepo.blockUser(user.userId)
                                             .onSuccess { vm.emitMessage("Blocked @${user.username}") }
+                                            .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to block user") }
                                     }
                                 }) {
                                     Icon(Icons.Default.Block, contentDescription = "Block user", tint = MaterialTheme.colorScheme.error)

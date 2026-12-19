@@ -64,6 +64,8 @@ fun SettingsSupportScreen(
     val scope = rememberCoroutineScope()
     val privateInfo by vm.myPrivateInfo.collectAsStateWithLifecycle()
     val blockedIds by vm.blockedIds.collectAsStateWithLifecycle()
+    val activeUsers by vm.activeUsers.collectAsStateWithLifecycle()
+    val usersById = remember(activeUsers) { activeUsers.associateBy { it.userId } }
     val appSettings by vm.appSettings.collectAsStateWithLifecycle()
 
     var twoStep by remember(privateInfo) { mutableStateOf(privateInfo?.twoStepEnabled ?: false) }
@@ -138,10 +140,18 @@ fun SettingsSupportScreen(
                             Text("You have not blocked any users.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
                             blockedIds.forEach { id ->
+                                val blockedUser = usersById[id]
                                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                    Text(id.take(18), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        blockedUser?.let { "${it.fullName} (@${it.username})" } ?: id.take(18),
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
                                     TextButton(onClick = {
-                                        scope.launch { vm.socialRepo.unblockUser(id) }
+                                        scope.launch {
+                                            vm.socialRepo.unblockUser(id)
+                                                .onSuccess { vm.emitMessage("User unblocked") }
+                                        }
                                     }) { Text("Unblock") }
                                 }
                             }

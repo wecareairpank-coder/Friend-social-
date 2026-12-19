@@ -81,6 +81,7 @@ import com.example.data.FeedReelEntry
 import com.example.data.ReelItem
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.media.CameraFilters
 import com.example.media.VideoPlayerSurface
 import com.example.media.rememberBase64Image
 import com.example.ui.components.CenteredLoading
@@ -254,11 +255,10 @@ fun ReelsScreen(
                     }
                 }
 
-                val filterTint = when (reel.filterName) {
-                    "Golden" -> ChampagneGold.copy(alpha = 0.12f)
-                    "Noir" -> Color.Black.copy(alpha = 0.22f)
-                    "Sapphire" -> Color(0xFF1D4ED8).copy(alpha = 0.14f)
-                    else -> Color.Transparent
+                val activeFilter = remember(reel.filterName) { CameraFilters.byId(reel.filterName) }
+                val filterIntensity = reel.filterIntensity.toFloat().coerceIn(0f, 1f)
+                val filterOverlay = remember(activeFilter, filterIntensity) {
+                    CameraFilters.overlayBrush(activeFilter, filterIntensity)
                 }
 
                 Box(
@@ -298,6 +298,8 @@ fun ReelsScreen(
                             speed = speedFloat,
                             trimStartSec = reel.trimStartSec,
                             trimEndSec = reel.trimEndSec,
+                            filterName = reel.filterName,
+                            filterIntensity = filterIntensity,
                             modifier = Modifier.fillMaxSize(),
                             onReady = { videoReady = true },
                             onError = { videoReady = false }
@@ -305,7 +307,7 @@ fun ReelsScreen(
                     }
 
                     // Filter & scrim overlays
-                    Box(modifier = Modifier.fillMaxSize().background(filterTint))
+                    Box(modifier = Modifier.fillMaxSize().background(filterOverlay))
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -531,6 +533,7 @@ fun ReelsScreen(
             vm = vm,
             reel = reel,
             myProfile = myProfile,
+            usersById = usersById,
             onDismiss = { commentsForReel = null }
         )
     }
@@ -577,6 +580,7 @@ private fun ReelCommentsSheet(
     vm: FriendSocialViewModel,
     reel: ReelItem,
     myProfile: UserProfile,
+    usersById: Map<String, UserProfile>,
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -596,11 +600,17 @@ private fun ReelCommentsSheet(
             } else {
                 LazyColumn(modifier = Modifier.height(220.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(comments, key = { it.id }) { c ->
+                        val commenter = usersById[c.authorId]
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.Top
                         ) {
-                            LuxuryAvatar(name = c.authorUsername, size = 32.dp)
+                            LuxuryAvatar(
+                                name = commenter?.fullName ?: c.authorUsername,
+                                imageUrl = commenter?.avatarUrl.orEmpty(),
+                                avatarBase64 = commenter?.avatarBase64.orEmpty(),
+                                size = 32.dp
+                            )
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("@${c.authorUsername}", style = MaterialTheme.typography.labelLarge)

@@ -33,8 +33,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.UserProfile
 import com.example.ui.components.EmptyLuxuryState
+import com.example.ui.components.LuxuryAvatar
 import com.example.ui.components.formatRelativeTime
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.CrimsonAlert
@@ -57,6 +60,8 @@ fun NotificationsScreen(
     val scope = rememberCoroutineScope()
     val items by vm.notifications.collectAsStateWithLifecycle()
     val followerEdges by vm.followerEdges.collectAsStateWithLifecycle()
+    val activeUsers by vm.activeUsers.collectAsStateWithLifecycle()
+    val usersById = remember(activeUsers) { activeUsers.associateBy { it.userId } }
     val pendingRequests = followerEdges.filter { it.status == "requested" }
 
     Column(
@@ -88,15 +93,34 @@ fun NotificationsScreen(
             Text("Follow Requests (${pendingRequests.size})", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(8.dp))
             pendingRequests.forEach { edge ->
+                val requester = usersById[edge.followerId]
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                 ) {
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.PersonAdd, contentDescription = null, tint = ChampagneGold)
+                        LuxuryAvatar(
+                            name = requester?.fullName ?: "Member",
+                            imageUrl = requester?.avatarUrl.orEmpty(),
+                            avatarBase64 = requester?.avatarBase64.orEmpty(),
+                            size = 40.dp
+                        )
                         Spacer(Modifier.width(10.dp))
-                        Text("New follow request", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(requester?.fullName ?: "New follow request", style = MaterialTheme.typography.titleSmall)
+                            if (requester != null) {
+                                Text("@${requester.username}", style = MaterialTheme.typography.labelSmall, color = ChampagneGold)
+                            }
+                        }
+                        TextButton(onClick = {
+                            scope.launch {
+                                vm.socialRepo.rejectFollowRequest(edge)
+                                    .onSuccess { vm.emitMessage("Follow request declined") }
+                            }
+                        }) {
+                            Text("Decline")
+                        }
                         Button(onClick = {
                             scope.launch {
                                 vm.socialRepo.acceptFollowRequest(edge)
@@ -125,7 +149,7 @@ fun NotificationsScreen(
                 items(items, key = { it.id }) { notif ->
                     val icon = when (notif.kind) {
                         "like", "reel_like" -> Icons.Default.Favorite
-                        "message" -> Icons.Default.ChatBubble
+                        "message", "group_message", "group" -> Icons.Default.ChatBubble
                         "call" -> Icons.Default.Call
                         "sponsorship" -> Icons.Default.Campaign
                         "follow", "follow_request" -> Icons.Default.PersonAdd

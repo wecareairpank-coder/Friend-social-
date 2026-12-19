@@ -44,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashOff
@@ -63,6 +64,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -79,9 +81,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -89,6 +93,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.auth.findActivity
 import com.example.data.UserProfile
+import com.example.media.CameraFilters
 import com.example.media.MediaLimits
 import com.example.media.VideoMetadata
 import com.example.media.VideoPlayerSurface
@@ -149,6 +154,8 @@ fun CameraScreen(
     var overlayText by remember { mutableStateOf("") }
     var externalVideoUrl by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("Original") }
+    var filterIntensity by remember { mutableFloatStateOf(0.85f) }
+    var showFilterDrawer by remember { mutableStateOf(true) }
     var selectedMusic by remember { mutableStateOf("Original Sound") }
     var selectedSpeed by remember { mutableStateOf("1.0x") }
     var trimStartSec by remember { mutableFloatStateOf(0f) }
@@ -382,11 +389,15 @@ fun CameraScreen(
         }
     }
 
-    val filterTint = when (selectedFilter) {
-        "Golden" -> ChampagneGold.copy(alpha = 0.16f)
-        "Noir" -> Color.Black.copy(alpha = 0.28f)
-        "Sapphire" -> Color(0xFF1D4ED8).copy(alpha = 0.18f)
-        else -> Color.Transparent
+    val activePreset = remember(selectedFilter) { CameraFilters.byId(selectedFilter) }
+    val filterOverlayBrush = remember(activePreset, filterIntensity) {
+        CameraFilters.overlayBrush(activePreset, filterIntensity)
+    }
+
+    // Apply live hardware ColorMatrix filter directly to CameraX PreviewView without rebinding!
+    LaunchedEffect(activePreset, filterIntensity, previewViewRef) {
+        val pv = previewViewRef ?: return@LaunchedEffect
+        CameraFilters.applyToView(pv, activePreset, filterIntensity)
     }
 
     if (inPreviewMode) {
@@ -440,6 +451,8 @@ fun CameraScreen(
                             speed = speedFloat,
                             trimStartSec = trimStartSec.toLong(),
                             trimEndSec = trimEndSec.toLong(),
+                            filterName = selectedFilter,
+                            filterIntensity = filterIntensity,
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -456,7 +469,7 @@ fun CameraScreen(
                             )
                         }
                     }
-                    Box(modifier = Modifier.fillMaxSize().background(filterTint))
+                    Box(modifier = Modifier.fillMaxSize().background(filterOverlayBrush))
                     if (overlayText.isNotBlank()) {
                         Surface(
                             color = Color.Black.copy(alpha = 0.5f),
@@ -577,14 +590,26 @@ fun CameraScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Text("Filter", style = MaterialTheme.typography.titleMedium)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState())
-            ) {
-                listOf("Original", "Golden", "Noir", "Sapphire").forEach { f ->
-                    FilterChip(selected = selectedFilter == f, onClick = { selectedFilter = f }, label = { Text(f) })
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Studio Filter: ${activePreset.label}", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (activePreset.id != "Original") {
+                    Text("${(filterIntensity * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = ChampagneGold)
                 }
+            }
+            FilterSwatchStrip(
+                selectedId = selectedFilter,
+                onSelect = { selectedFilter = it }
+            )
+            if (activePreset.id != "Original") {
+                Slider(
+                    value = filterIntensity,
+                    onValueChange = { filterIntensity = it },
+                    valueRange = 0.1f..1f,
+                    colors = SliderDefaults.colors(thumbColor = ChampagneGold, activeTrackColor = ChampagneGold),
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             Text("Speed", style = MaterialTheme.typography.titleMedium)
@@ -636,10 +661,11 @@ fun CameraScreen(
                             hashtags = hashtags,
                             musicTrack = selectedMusic,
                             filterName = selectedFilter,
+                            filterIntensity = filterIntensity.toDouble(),
                             overlayText = overlayText,
                             speedLabel = selectedSpeed,
                             durationSec = totalDuration,
-                            accentIndex = listOf("Original", "Golden", "Noir", "Sapphire").indexOf(selectedFilter).toLong().coerceAtLeast(0L),
+                            accentIndex = CameraFilters.all.indexOfFirst { it.id == selectedFilter }.toLong().coerceAtLeast(0L),
                             videoUrl = externalVideoUrl.trim(),
                             localVideoPath = file?.absolutePath ?: "",
                             thumbnailBase64 = meta?.thumbnailBase64 ?: "",
@@ -729,8 +755,8 @@ fun CameraScreen(
             }
         }
 
-        // Filter overlay
-        Box(modifier = Modifier.fillMaxSize().background(filterTint))
+        // Live Studio Filter Glow / Vignette Overlay
+        Box(modifier = Modifier.fillMaxSize().background(filterOverlayBrush))
 
         // Front-camera soft screen fill light (replaces rear torch when using selfie camera!)
         if (isFrontCamera && selfieLightOn) {
@@ -865,13 +891,47 @@ fun CameraScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp)
-                ) {
-                    listOf("Original", "Golden", "Noir", "Sapphire").forEach { f ->
-                        FilterChip(selected = selectedFilter == f, onClick = { selectedFilter = f }, label = { Text(f) })
+                if (showFilterDrawer) {
+                    if (activePreset.id != "Original") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.Black.copy(alpha = 0.45f))
+                                .padding(horizontal = 14.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                activePreset.label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = ChampagneGold,
+                                modifier = Modifier.width(56.dp)
+                            )
+                            Slider(
+                                value = filterIntensity,
+                                onValueChange = { filterIntensity = it },
+                                valueRange = 0.1f..1f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = ChampagneGold,
+                                    activeTrackColor = ChampagneGold,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                "${(filterIntensity * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White
+                            )
+                        }
                     }
+                    FilterSwatchStrip(
+                        selectedId = selectedFilter,
+                        onSelect = { selectedFilter = it },
+                        darkGlass = true,
+                        modifier = Modifier.padding(horizontal = 12.dp)
+                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 36.dp),
@@ -912,8 +972,79 @@ fun CameraScreen(
                             .testTag("camera_record_button")
                     )
 
-                    Spacer(Modifier.size(52.dp))
+                    IconButton(
+                        onClick = { showFilterDrawer = !showFilterDrawer },
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(if (showFilterDrawer) ChampagneGold.copy(alpha = 0.30f) else Color.Black.copy(alpha = 0.55f))
+                            .testTag("camera_filters_toggle")
+                    ) {
+                        Icon(
+                            Icons.Default.AutoAwesome,
+                            contentDescription = "Toggle beauty filters",
+                            tint = if (showFilterDrawer) ChampagneGold else Color.White
+                        )
+                    }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterSwatchStrip(
+    selectedId: String,
+    onSelect: (String) -> Unit,
+    darkGlass: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(vertical = 4.dp)
+    ) {
+        CameraFilters.all.forEach { preset ->
+            val selected = preset.id.equals(selectedId, ignoreCase = true)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onSelect(preset.id) }
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(if (selected) 52.dp else 48.dp)
+                        .clip(CircleShape)
+                        .border(
+                            width = if (selected) 3.dp else 1.5.dp,
+                            color = if (selected) ChampagneGold else Color.White.copy(alpha = 0.55f),
+                            shape = CircleShape
+                        )
+                        .padding(3.dp)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(preset.swatchColors)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (preset.id == "Beauty Glow") {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = Color(0xFF831843), modifier = Modifier.size(18.dp))
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = preset.label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                    ),
+                    color = when {
+                        selected -> ChampagneGold
+                        darkGlass -> Color.White
+                        else -> MaterialTheme.colorScheme.onBackground
+                    }
+                )
             }
         }
     }

@@ -196,6 +196,7 @@ private fun AuthenticatedFriendSocialShell(
     val profileState by vm.myProfile.collectAsStateWithLifecycle()
     val notifications by vm.notifications.collectAsStateWithLifecycle()
     val calls by vm.calls.collectAsStateWithLifecycle()
+    val activeUsers by vm.activeUsers.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var selectedTab by remember { mutableStateOf(MainTab.HOME) }
@@ -367,10 +368,14 @@ private fun AuthenticatedFriendSocialShell(
 
                     // Global Real-time Call Signaling Overlay
                     if (activeCall != null) {
+                        val otherUid = if (activeCall.callerId == currentUserId) activeCall.calleeId else activeCall.callerId
+                        val otherUser = activeUsers.firstOrNull { it.userId == otherUid }
                         Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
                             ActiveCallOverlay(
                                 call = activeCall,
                                 myUserId = currentUserId,
+                                otherAvatarUrl = otherUser?.avatarUrl.orEmpty(),
+                                otherAvatarBase64 = otherUser?.avatarBase64.orEmpty(),
                                 onAccept = { scope.launch { vm.socialRepo.updateCallStatus(activeCall.id, "accepted") } },
                                 onReject = { scope.launch { vm.socialRepo.updateCallStatus(activeCall.id, "rejected") } },
                                 onEnd = { scope.launch { vm.socialRepo.updateCallStatus(activeCall.id, "ended") } }

@@ -41,6 +41,7 @@ service cloud.firestore {
              optStr(data, 'avatarUrl', 500) &&
              optStr(data, 'avatarBase64', 180000) &&
              optStr(data, 'coverUrl', 500) &&
+             optStr(data, 'coverBase64', 220000) &&
              (!('followersCount' in data) || (data.followersCount is int && data.followersCount >= 0)) &&
              (!('followingCount' in data) || (data.followingCount is int && data.followingCount >= 0)) &&
              (!('reelsCount' in data) || (data.reelsCount is int && data.reelsCount >= 0)) &&
@@ -100,6 +101,7 @@ service cloud.firestore {
              optStr(data, 'hashtags', 200) &&
              optStr(data, 'musicTrack', 120) &&
              optStr(data, 'filterName', 40) &&
+             (!('filterIntensity' in data) || (data.filterIntensity is number && data.filterIntensity >= 0 && data.filterIntensity <= 1)) &&
              optStr(data, 'videoUrl', 1000) &&
              optStr(data, 'localVideoPath', 500) &&
              optStr(data, 'thumbnailBase64', 220000) &&
@@ -159,6 +161,8 @@ service cloud.firestore {
              data.body is string && data.body.size() >= 1 && data.body.size() <= 1500 &&
              optStr(data, 'replyPreview', 200) &&
              optStr(data, 'thumbnailBase64', 220000) &&
+             optStr(data, 'audioBase64', 600000) &&
+             (!('audioDurationSec' in data) || (data.audioDurationSec is int && data.audioDurationSec >= 0 && data.audioDurationSec <= 120)) &&
              (!('forwarded' in data) || data.forwarded is bool) &&
              (!('seen' in data) || data.seen is bool) &&
              (!('deleted' in data) || data.deleted is bool) &&
@@ -275,7 +279,7 @@ service cloud.firestore {
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
           incoming().verified == existing().verified &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['username', 'firstName', 'lastName', 'bio', 'avatarUrl', 'avatarBase64', 'coverUrl', 'accountPrivacy', 'accountStatus', 'online', 'lastSeenAt', 'reelsCount', 'followingCount', 'updatedAt'])) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['username', 'firstName', 'lastName', 'bio', 'avatarUrl', 'avatarBase64', 'coverUrl', 'coverBase64', 'accountPrivacy', 'accountStatus', 'online', 'lastSeenAt', 'reelsCount', 'followingCount', 'updatedAt'])) ||
         (isSignedIn() &&
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
@@ -337,7 +341,7 @@ service cloud.firestore {
 
     match /follows/{followId} {
       allow get: if isValidId(followId) && isSignedIn() &&
-                    (existing().followerId == request.auth.uid || existing().targetId == request.auth.uid || isAdmin());
+                    (resource == null || existing().followerId == request.auth.uid || existing().targetId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() &&
                      (resource.data.followerId == request.auth.uid || resource.data.targetId == request.auth.uid || isAdmin());
       allow create: if isValidId(followId) && isSignedIn() &&
@@ -451,7 +455,7 @@ service cloud.firestore {
     }
 
     match /chats/{chatId} {
-      allow get: if isValidId(chatId) && isSignedIn() && (request.auth.uid in existing().memberUids || isAdmin());
+      allow get: if isValidId(chatId) && isSignedIn() && (resource == null || request.auth.uid in existing().memberUids || isAdmin());
       allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
       allow create: if isValidId(chatId) && isSignedIn() &&
                        request.auth.uid in incoming().memberUids &&
