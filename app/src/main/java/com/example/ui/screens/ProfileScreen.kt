@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AlternateEmail
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
@@ -41,7 +42,9 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Security
@@ -63,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -109,6 +113,7 @@ fun ProfileScreen(
     onOpenSponsorship: () -> Unit,
     onOpenSettingsSupport: () -> Unit,
     onOpenAdminPanel: () -> Unit,
+    onOpenReels: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -118,15 +123,25 @@ fun ProfileScreen(
     val followingEdges by vm.followingEdges.collectAsStateWithLifecycle()
     val activeUsers by vm.activeUsers.collectAsStateWithLifecycle()
     val reelsState by vm.reels.collectAsStateWithLifecycle()
+    val likedReelIds by vm.likedReelIds.collectAsStateWithLifecycle()
+    val savedReelIds by vm.savedReelIds.collectAsStateWithLifecycle()
 
     val usersById = remember(activeUsers) { activeUsers.associateBy { it.userId } }
     val pendingRequests = remember(followerEdges) { followerEdges.filter { it.status == "requested" } }
-    val myReels = remember(reelsState, myProfile.userId) {
-        (reelsState as? UiState.Success)?.data?.filter { it.authorId == myProfile.userId } ?: emptyList()
+    val allReels = remember(reelsState) { (reelsState as? UiState.Success)?.data ?: emptyList() }
+    val myReels = remember(allReels, myProfile.userId) {
+        allReels.filter { it.authorId == myProfile.userId }
+    }
+    val likedReels = remember(allReels, likedReelIds) {
+        allReels.filter { it.id in likedReelIds }
+    }
+    val savedReels = remember(allReels, savedReelIds) {
+        allReels.filter { it.id in savedReelIds }
     }
 
     val coverBitmap = rememberBase64Image(myProfile.coverBase64)
 
+    var selectedVideoTab by remember { mutableIntStateOf(0) }
     var showEditDialog by remember { mutableStateOf(false) }
     var connectionsSheetMode by remember { mutableStateOf<String?>(null) }
     var deleteConfirmReel by remember { mutableStateOf<ReelItem?>(null) }
@@ -440,20 +455,91 @@ fun ProfileScreen(
                     }
                 }
 
-                // My Uploaded Reels Strip
-                if (myReels.isNotEmpty()) {
-                    Spacer(Modifier.height(18.dp))
-                    Text("My Reels (${myReels.size})", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Spacer(Modifier.height(8.dp))
+                // 3 Video Tabs: 1. Your Video  2. Like Video  3. Save Video
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val tabItems = listOf(
+                        Triple(0, "Your Video", Icons.Default.Movie to myReels.size),
+                        Triple(1, "Like Video", Icons.Default.Favorite to likedReels.size),
+                        Triple(2, "Save Video", Icons.Default.Bookmark to savedReels.size)
+                    )
+                    tabItems.forEach { (idx, label, iconCount) ->
+                        val selected = selectedVideoTab == idx
+                        Surface(
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(
+                                if (selected) 1.5.dp else 1.dp,
+                                if (selected) ChampagneGold else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { selectedVideoTab = idx }
+                                .testTag("profile_video_tab_$idx")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    iconCount.first,
+                                    contentDescription = label,
+                                    tint = if (selected) ChampagneGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    "$label (${iconCount.second})",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) ChampagneGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                val shownVideos = when (selectedVideoTab) {
+                    0 -> myReels
+                    1 -> likedReels
+                    else -> savedReels
+                }
+                if (shownVideos.isEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = when (selectedVideoTab) {
+                                0 -> "No uploaded videos yet. Create your first Reel!"
+                                1 -> "No liked videos yet. Tap heart on any Reel to see it here."
+                                else -> "No saved videos yet. Tap bookmark on any Reel to save it here."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp)
+                        )
+                    }
+                } else {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(myReels, key = { it.id }) { reel ->
+                        items(shownVideos, key = { "${selectedVideoTab}_${it.id}" }) { reel ->
                             val thumb = rememberBase64Image(reel.thumbnailBase64)
                             Box(
                                 modifier = Modifier
-                                    .width(110.dp)
-                                    .height(156.dp)
+                                    .width(114.dp)
+                                    .height(160.dp)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(gradientForIndex(reel.accentIndex))
+                                    .clickable { onOpenReels() }
                             ) {
                                 if (thumb != null) {
                                     Image(
@@ -466,30 +552,44 @@ fun ProfileScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.2f), Color.Transparent, Color.Black.copy(alpha = 0.78f))))
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color.Black.copy(alpha = 0.2f), Color.Transparent, Color.Black.copy(alpha = 0.8f))
+                                            )
+                                        )
                                 )
-                                IconButton(
-                                    onClick = { deleteConfirmReel = reel },
-                                    modifier = Modifier.align(Alignment.TopEnd)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.55f)),
-                                        contentAlignment = Alignment.Center
+                                if (selectedVideoTab == 0 && reel.authorId == myProfile.userId) {
+                                    IconButton(
+                                        onClick = { deleteConfirmReel = reel },
+                                        modifier = Modifier.align(Alignment.TopEnd)
                                     ) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Delete Reel", tint = CrimsonAlert, modifier = Modifier.size(16.dp))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.55f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete Reel", tint = CrimsonAlert, modifier = Modifier.size(16.dp))
+                                        }
                                     }
                                 }
-                                Text(
-                                    reel.caption,
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
+                                Column(
                                     modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
-                                )
+                                ) {
+                                    Text(
+                                        reel.caption,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "♥ ${reel.likesCount}",
+                                        color = ChampagneGold,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
                             }
                         }
                     }

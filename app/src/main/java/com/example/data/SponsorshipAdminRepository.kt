@@ -425,7 +425,14 @@ class SponsorshipAdminRepository(private val db: FirebaseFirestore) {
                     "callingEnabled" to settings.callingEnabled,
                     "minWatchSeconds" to settings.minWatchSeconds.coerceIn(1L, 30L),
                     "supportEmail" to settings.supportEmail.take(160),
-                    "announcementBanner" to settings.announcementBanner.take(200)
+                    "announcementBanner" to settings.announcementBanner.take(200),
+                    "upiId" to settings.upiId.trim().take(120),
+                    "upiPayeeName" to settings.upiPayeeName.trim().take(80),
+                    "razorpayKeyId" to settings.razorpayKeyId.trim().take(120),
+                    "upiEnabled" to settings.upiEnabled,
+                    "razorpayEnabled" to settings.razorpayEnabled,
+                    "bankDetails" to settings.bankDetails.trim().take(400),
+                    "paymentInstructions" to settings.paymentInstructions.trim().take(400)
                 )
             ).await()
             logAdminAction(uid, "update_app_settings", "global")
@@ -434,6 +441,78 @@ class SponsorshipAdminRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, "app_settings/global")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendAdminNotificationToUser(
+        targetUserId: String,
+        title: String,
+        body: String,
+        kind: String = "admin_message"
+    ): Result<Unit> {
+        val uid = requireUserId()
+        return try {
+            require(title.trim().isNotEmpty() && body.trim().isNotEmpty()) { "Title and message are required." }
+            db.collection("users").document(targetUserId).collection("notifications").document().set(
+                mapOf(
+                    "actorId" to uid,
+                    "actorName" to "Friend Social Admin",
+                    "kind" to kind.take(40),
+                    "title" to title.trim().take(100),
+                    "body" to body.trim().take(300),
+                    "read" to false,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            logAdminAction(uid, "admin_notify:${title.take(40)}", targetUserId)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "users/$targetUserId/notifications")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun broadcastAdminNotificationToAll(
+        userIds: List<String>,
+        title: String,
+        body: String,
+        kind: String = "admin_offer"
+    ): Result<Int> {
+        val uid = requireUserId()
+        return try {
+            require(title.trim().isNotEmpty() && body.trim().isNotEmpty()) { "Title and message are required." }
+            val targets = userIds.distinct().filter { it.isNotBlank() }
+            if (targets.isEmpty()) return Result.success(0)
+            var sent = 0
+            targets.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { targetUid ->
+                    val ref = db.collection("users").document(targetUid).collection("notifications").document()
+                    batch.set(
+                        ref,
+                        mapOf(
+                            "actorId" to uid,
+                            "actorName" to "Friend Social Official",
+                            "kind" to kind.take(40),
+                            "title" to title.trim().take(100),
+                            "body" to body.trim().take(300),
+                            "read" to false,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    sent++
+                }
+                batch.commit().await()
+            }
+            logAdminAction(uid, "broadcast_notify:$sent:${title.take(40)}", "all_users")
+            Result.success(sent)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "broadcast_notifications")
             Result.failure(e)
         }
     }

@@ -507,6 +507,7 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
         caption: String,
         hashtags: String,
         musicTrack: String,
+        musicSourceReelId: String = "",
         filterName: String,
         filterIntensity: Double = 1.0,
         overlayText: String,
@@ -549,6 +550,7 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                 chunkCount = totalChunks.toLong()
             }
 
+            val cleanMusic = musicTrack.trim().ifBlank { "Original Sound" }.take(120)
             val batch = db.batch()
             batch.set(
                 ref,
@@ -558,7 +560,8 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                     "authorName" to author.fullName,
                     "caption" to caption.trim().take(500),
                     "hashtags" to hashtags.trim().take(200),
-                    "musicTrack" to musicTrack.trim().take(120),
+                    "musicTrack" to cleanMusic,
+                    "musicSourceReelId" to musicSourceReelId.trim().take(128),
                     "filterName" to filterName.take(40),
                     "filterIntensity" to filterIntensity.coerceIn(0.0, 1.0),
                     "videoUrl" to videoUrl.trim().take(1000),
@@ -586,12 +589,100 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                 mapOf("reelsCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp())
             )
             batch.commit().await()
+
+            // Save uploaded Reel's sound into the shared app music library so anyone can reuse it in Status or Reels
+            if (musicSourceReelId.isBlank() && (chunkCount > 0L || cleanMusic != "Original Sound")) {
+                val trackTitle = if (cleanMusic == "Original Sound") {
+                    "${author.firstName.ifBlank { author.username }}'s Sound"
+                } else {
+                    cleanMusic
+                }
+                val isBuiltIn = com.example.media.BuiltInMusicLibrary.findById(cleanMusic) != null &&
+                    cleanMusic != com.example.media.BuiltInMusicLibrary.ORIGINAL_SOUND
+                saveSharedMusicTrack(
+                    title = trackTitle,
+                    creator = author,
+                    sourceReelId = if (chunkCount > 0L) ref.id else "",
+                    builtInTrackId = if (isBuiltIn) cleanMusic else ""
+                )
+            }
             Result.success(ref.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, "reels")
             Result.failure(e)
+        }
+    }
+
+    // --- Shared Community Music Library ---
+    fun observeSharedMusic(): Flow<List<SharedMusicTrack>> =
+        db.collection("shared_music").snapshots()
+            .map { snap ->
+                snap.toObjects(SharedMusicTrack::class.java, estimate())
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+
+    private suspend fun saveSharedMusicTrack(
+        title: String,
+        creator: UserProfile,
+        sourceReelId: String,
+        builtInTrackId: String
+    ) {
+        try {
+            val uid = auth.currentUser?.uid ?: return
+            val docId = if (sourceReelId.isNotBlank()) "reel_$sourceReelId" else null
+            val ref = if (docId != null) db.collection("shared_music").document(docId)
+            else db.collection("shared_music").document()
+            ref.set(
+                mapOf(
+                    "title" to title.trim().take(120).ifBlank { "Community Sound" },
+                    "creatorId" to uid,
+                    "creatorUsername" to creator.username.take(40),
+                    "sourceReelId" to sourceReelId.take(128),
+                    "builtInTrackId" to builtInTrackId.take(120),
+                    "usesCount" to 1L,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (_: Exception) {
+            // Non-blocking sound indexing
+        }
+    }
+
+    suspend fun incrementSharedMusicUses(trackId: String) {
+        if (trackId.isBlank()) return
+        try {
+            requireUserId()
+            db.collection("shared_music").document(trackId).update(
+                mapOf("usesCount" to FieldValue.increment(1L))
+            ).await()
+        } catch (_: Exception) {
+        }
+    }
+
+    suspend fun downloadReelVideoById(context: Context, reelId: String): File? {
+        if (reelId.isBlank()) return null
+        val cacheDir = File(context.cacheDir, "reels").apply { mkdirs() }
+        val cachedFile = File(cacheDir, "$reelId.mp4")
+        if (cachedFile.exists() && cachedFile.length() > 0L) return cachedFile
+        return try {
+            val snap = db.collection("reels").document(reelId).collection("chunks").get().await()
+            val sorted = snap.documents.sortedBy { it.getLong("index") ?: 0L }
+            if (sorted.isEmpty()) return null
+            withContext(Dispatchers.IO) {
+                FileOutputStream(cachedFile).use { out ->
+                    for (doc in sorted) {
+                        val b64 = doc.getString("data") ?: continue
+                        out.write(Base64.decode(b64, Base64.NO_WRAP))
+                    }
+                }
+            }
+            if (cachedFile.exists() && cachedFile.length() > 0L) cachedFile else null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -641,19 +732,30 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    fun observeLikedReelIds(userId: String): Flow<Set<String>> =
+        db.collection("users").document(userId).collection("liked_reels").snapshots()
+            .map { snap -> snap.documents.map { it.id }.toSet() }
+
+    fun observeSavedReelIds(userId: String): Flow<Set<String>> =
+        db.collection("users").document(userId).collection("saved_reels").snapshots()
+            .map { snap -> snap.documents.map { it.id }.toSet() }
+
     suspend fun toggleReelLike(reel: ReelItem, myProfile: UserProfile): Result<Boolean> {
         val uid = requireUserId()
         val likeRef = db.collection("reels").document(reel.id).collection("likes").document(uid)
+        val userLikedRef = db.collection("users").document(uid).collection("liked_reels").document(reel.id)
         val reelRef = db.collection("reels").document(reel.id)
         return try {
             val likedNow = db.runTransaction { tx ->
                 val exists = tx.get(likeRef).exists()
                 if (exists) {
                     tx.delete(likeRef)
+                    tx.delete(userLikedRef)
                     tx.update(reelRef, mapOf("likesCount" to FieldValue.increment(-1L), "updatedAt" to FieldValue.serverTimestamp()))
                     false
                 } else {
                     tx.set(likeRef, mapOf("userId" to uid, "createdAt" to FieldValue.serverTimestamp()))
+                    tx.set(userLikedRef, mapOf("reelId" to reel.id, "createdAt" to FieldValue.serverTimestamp()))
                     tx.update(reelRef, mapOf("likesCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp()))
                     true
                 }
@@ -666,6 +768,32 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, "reels/${reel.id}/likes/$uid")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleReelBookmark(reel: ReelItem): Result<Boolean> {
+        val uid = requireUserId()
+        val savedRef = db.collection("users").document(uid).collection("saved_reels").document(reel.id)
+        val reelRef = db.collection("reels").document(reel.id)
+        return try {
+            val savedNow = db.runTransaction { tx ->
+                val exists = tx.get(savedRef).exists()
+                if (exists) {
+                    tx.delete(savedRef)
+                    tx.update(reelRef, mapOf("bookmarksCount" to FieldValue.increment(-1L), "updatedAt" to FieldValue.serverTimestamp()))
+                    false
+                } else {
+                    tx.set(savedRef, mapOf("reelId" to reel.id, "createdAt" to FieldValue.serverTimestamp()))
+                    tx.update(reelRef, mapOf("bookmarksCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp()))
+                    true
+                }
+            }.await()
+            Result.success(savedNow)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "users/$uid/saved_reels/${reel.id}")
             Result.failure(e)
         }
     }
@@ -745,7 +873,10 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
         accentIndex: Long,
         privacy: String,
         thumbnailBase64: String = "",
-        musicTrack: String = ""
+        musicTrack: String = "",
+        musicSourceReelId: String = "",
+        videoUrl: String = "",
+        localVideoPath: String = ""
     ): Result<Unit> {
         val uid = requireUserId()
         return try {
@@ -759,9 +890,13 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                     "contentText" to text.trim().take(300),
                     "thumbnailBase64" to thumbnailBase64.take(210_000),
                     "musicTrack" to musicTrack.trim().take(120),
+                    "musicSourceReelId" to musicSourceReelId.trim().take(128),
+                    "videoUrl" to videoUrl.trim().take(1000),
+                    "localVideoPath" to localVideoPath.trim().take(500),
                     "accentIndex" to accentIndex.coerceIn(0L, 10L),
                     "privacy" to privacy,
                     "viewsCount" to 0L,
+                    "commentsCount" to 0L,
                     "status" to "active",
                     "expiresAtMs" to expires,
                     "createdAt" to FieldValue.serverTimestamp()
@@ -772,6 +907,53 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, "statuses")
+            Result.failure(e)
+        }
+    }
+
+    fun observeStatusComments(statusId: String): Flow<List<StatusComment>> =
+        db.collection("statuses").document(statusId).collection("comments").snapshots()
+            .map { snap ->
+                snap.toObjects(StatusComment::class.java, estimate())
+                    .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+            }
+
+    suspend fun addStatusComment(status: StatusStory, author: UserProfile, body: String): Result<Unit> {
+        val uid = requireUserId()
+        return try {
+            val clean = body.trim()
+            require(clean.isNotEmpty()) { "Write a comment first." }
+            val batch = db.batch()
+            val commentRef = db.collection("statuses").document(status.id).collection("comments").document()
+            batch.set(
+                commentRef,
+                mapOf(
+                    "authorId" to uid,
+                    "authorUsername" to author.username.take(40),
+                    "authorName" to author.fullName.take(80),
+                    "body" to clean.take(400),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                db.collection("statuses").document(status.id),
+                mapOf("commentsCount" to FieldValue.increment(1L))
+            )
+            batch.commit().await()
+            if (status.authorId != uid) {
+                sendNotification(
+                    status.authorId,
+                    author,
+                    "status_comment",
+                    "Status Comment",
+                    "@${author.username} commented on your status: ${clean.take(60)}"
+                )
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "statuses/${status.id}/comments")
             Result.failure(e)
         }
     }

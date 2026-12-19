@@ -100,6 +100,7 @@ service cloud.firestore {
              data.caption is string && data.caption.size() >= 1 && data.caption.size() <= 500 &&
              optStr(data, 'hashtags', 200) &&
              optStr(data, 'musicTrack', 120) &&
+             optStr(data, 'musicSourceReelId', 128) &&
              optStr(data, 'filterName', 40) &&
              (!('filterIntensity' in data) || (data.filterIntensity is number && data.filterIntensity >= 0 && data.filterIntensity <= 1)) &&
              optStr(data, 'videoUrl', 1000) &&
@@ -131,8 +132,12 @@ service cloud.firestore {
              optStr(data, 'thumbnailBase64', 220000) &&
              optStr(data, 'privacy', 20) &&
              optStr(data, 'musicTrack', 120) &&
+             optStr(data, 'musicSourceReelId', 128) &&
+             optStr(data, 'videoUrl', 1000) &&
+             optStr(data, 'localVideoPath', 500) &&
              (!('accentIndex' in data) || (data.accentIndex is int && data.accentIndex >= 0 && data.accentIndex <= 10)) &&
              (!('viewsCount' in data) || (data.viewsCount is int && data.viewsCount >= 0)) &&
+             (!('commentsCount' in data) || (data.commentsCount is int && data.commentsCount >= 0)) &&
              data.status in ['active', 'deleted'] &&
              data.expiresAtMs is int && data.expiresAtMs > 0 &&
              isValidTimestamp(data.createdAt);
@@ -323,6 +328,22 @@ service cloud.firestore {
                          incoming().diff(existing()).affectedKeys().hasOnly(['read']);
         allow delete: if isValidId(notifId) && (isOwner(userId) || isAdmin());
       }
+
+      match /liked_reels/{reelId} {
+        allow get, list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(reelId) && isOwner(userId) &&
+                         incoming().reelId == reelId &&
+                         isValidTimestamp(incoming().createdAt);
+        allow delete: if isValidId(reelId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /saved_reels/{reelId} {
+        allow get, list: if isOwner(userId) || isAdmin();
+        allow create: if isValidId(reelId) && isOwner(userId) &&
+                         incoming().reelId == reelId &&
+                         isValidTimestamp(incoming().createdAt);
+        allow delete: if isValidId(reelId) && (isOwner(userId) || isAdmin());
+      }
     }
 
     match /usernames/{username} {
@@ -446,7 +467,7 @@ service cloud.firestore {
           incoming().authorId == existing().authorId &&
           incoming().createdAt == existing().createdAt) ||
         (isSignedIn() &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount']))
+          incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'commentsCount']))
       );
       allow delete: if isValidId(statusId) && isSignedIn() && (existing().authorId == request.auth.uid || isAdmin());
 
@@ -458,6 +479,33 @@ service cloud.firestore {
                          isValidTimestamp(incoming().createdAt);
         allow delete: if isAdmin();
       }
+
+      match /comments/{commentId} {
+        allow get, list: if isSignedIn();
+        allow create: if isValidId(commentId) && isSignedIn() &&
+                         incoming().authorId == request.auth.uid &&
+                         incoming().body is string && incoming().body.size() >= 1 && incoming().body.size() <= 400 &&
+                         optStr(incoming(), 'authorUsername', 40) &&
+                         optStr(incoming(), 'authorName', 80) &&
+                         isValidTimestamp(incoming().createdAt);
+        allow delete: if isValidId(commentId) && isSignedIn() && (existing().authorId == request.auth.uid || isAdmin());
+      }
+    }
+
+    match /shared_music/{trackId} {
+      allow get, list: if isSignedIn();
+      allow create: if isValidId(trackId) && isSignedIn() &&
+                       incoming().creatorId == request.auth.uid &&
+                       incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 120 &&
+                       optStr(incoming(), 'creatorUsername', 40) &&
+                       optStr(incoming(), 'sourceReelId', 128) &&
+                       optStr(incoming(), 'builtInTrackId', 120) &&
+                       (!('usesCount' in incoming()) || (incoming().usesCount is int && incoming().usesCount >= 0)) &&
+                       isValidTimestamp(incoming().createdAt);
+      allow update: if isValidId(trackId) && isSignedIn() &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['usesCount']) &&
+                       incoming().usesCount is int && incoming().usesCount >= 0;
+      allow delete: if isValidId(trackId) && isSignedIn() && (existing().creatorId == request.auth.uid || isAdmin());
     }
 
     match /chats/{chatId} {

@@ -95,6 +95,30 @@ object AppUpdateChecker {
         val url = release.downloadUrl.ifBlank { release.htmlUrl }
         if (url.isBlank()) return
         try {
+            if (url.lowercase().endsWith(".apk")) {
+                val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? android.app.DownloadManager
+                if (dm != null) {
+                    val fileName = "friend-social-v${release.versionCode}.apk"
+                    val request = android.app.DownloadManager.Request(Uri.parse(url))
+                        .setTitle("Friend Social Update (${release.versionLabel})")
+                        .setDescription("Downloading update… tap when finished to install.")
+                        .setMimeType("application/vnd.android.package-archive")
+                        .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                        .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, fileName)
+                        .setAllowedOverMetered(true)
+                        .setAllowedOverRoaming(true)
+                    dm.enqueue(request)
+                    android.widget.Toast.makeText(
+                        context,
+                        "Downloading update (${release.versionLabel})… Tap the download notification when complete to install.",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+            }
+        } catch (_: Exception) {
+        }
+        try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

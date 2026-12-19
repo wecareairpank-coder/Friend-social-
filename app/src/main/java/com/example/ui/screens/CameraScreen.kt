@@ -91,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.auth.findActivity
 import com.example.data.UserProfile
 import com.example.media.BuiltInMusicLibrary
@@ -116,6 +117,9 @@ fun CameraScreen(
     vm: FriendSocialViewModel,
     myProfile: UserProfile,
     openGalleryInitially: Boolean = false,
+    forStatus: Boolean = false,
+    initialMusicTrack: String = "",
+    initialMusicSourceReelId: String = "",
     onBack: () -> Unit,
     onPublished: () -> Unit
 ) {
@@ -159,7 +163,13 @@ fun CameraScreen(
     var selectedFilter by remember { mutableStateOf("Original") }
     var filterIntensity by remember { mutableFloatStateOf(0.85f) }
     var showFilterDrawer by remember { mutableStateOf(true) }
-    var selectedMusic by remember { mutableStateOf(BuiltInMusicLibrary.ORIGINAL_SOUND) }
+    val sharedMusic by vm.sharedMusic.collectAsStateWithLifecycle()
+    var selectedMusic by remember(initialMusicTrack) {
+        mutableStateOf(initialMusicTrack.ifBlank { BuiltInMusicLibrary.ORIGINAL_SOUND })
+    }
+    var selectedSourceReelId by remember(initialMusicSourceReelId) {
+        mutableStateOf(initialMusicSourceReelId)
+    }
     var previewingTrack by remember { mutableStateOf<String?>(null) }
     val musicPlayer = remember { BuiltInMusicPlayer(context) }
     var selectedSpeed by remember { mutableStateOf("1.0x") }
@@ -435,7 +445,11 @@ fun CameraScreen(
                 IconButton(onClick = { inPreviewMode = false }) {
                     Icon(Icons.Default.Close, contentDescription = "Back to camera")
                 }
-                Text("Preview & Publish Reel", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                Text(
+                    if (forStatus) "Preview & Post Status" else "Preview & Publish Reel",
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.weight(1f)
+                )
                 IconButton(onClick = { previewMuted = !previewMuted }) {
                     Icon(
                         if (previewMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
@@ -628,10 +642,46 @@ fun CameraScreen(
                 }
             }
 
+            if (selectedSourceReelId.isNotBlank()) {
+                Surface(
+                    color = ChampagneGold.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Using sound: $selectedMusic",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = ChampagneGold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = {
+                            selectedSourceReelId = ""
+                            selectedMusic = BuiltInMusicLibrary.ORIGINAL_SOUND
+                            musicPlayer.stop()
+                            previewingTrack = null
+                        }) {
+                            Icon(Icons.Default.Close, contentDescription = "Remove reused sound", tint = ChampagneGold)
+                        }
+                    }
+                }
+            }
+
             BuiltInMusicPicker(
                 selectedTrack = selectedMusic,
                 previewingTrack = previewingTrack,
-                onSelect = { selectedMusic = it },
+                sharedTracks = sharedMusic,
+                selectedSourceReelId = selectedSourceReelId,
+                onSelect = {
+                    selectedMusic = it
+                    selectedSourceReelId = ""
+                },
                 onTogglePreview = { trackId ->
                     if (trackId == BuiltInMusicLibrary.ORIGINAL_SOUND || previewingTrack == trackId) {
                         musicPlayer.stop()
@@ -639,6 +689,25 @@ fun CameraScreen(
                     } else {
                         previewingTrack = trackId
                         scope.launch { musicPlayer.playTrack(trackId, volume = 0.65f, muted = previewMuted) }
+                    }
+                },
+                onSelectShared = { sTrack ->
+                    val key = if (sTrack.sourceReelId.isNotBlank()) "reel:${sTrack.sourceReelId}" else sTrack.builtInTrackId.ifBlank { sTrack.id }
+                    selectedMusic = sTrack.title
+                    selectedSourceReelId = sTrack.sourceReelId
+                    if (previewingTrack == key) {
+                        musicPlayer.stop()
+                        previewingTrack = null
+                    } else {
+                        previewingTrack = key
+                        scope.launch {
+                            if (sTrack.sourceReelId.isNotBlank()) {
+                                val srcFile = vm.socialRepo.downloadReelVideoById(context, sTrack.sourceReelId)
+                                if (srcFile != null) musicPlayer.playFile(srcFile, key, volume = 0.65f, muted = previewMuted)
+                            } else if (sTrack.builtInTrackId.isNotBlank()) {
+                                musicPlayer.playTrack(sTrack.builtInTrackId, volume = 0.65f, muted = previewMuted)
+                            }
+                        }
                     }
                 }
             )
@@ -653,7 +722,7 @@ fun CameraScreen(
             Spacer(Modifier.height(6.dp))
             Button(
                 onClick = {
-                    if (caption.isBlank()) {
+                    if (!forStatus && caption.isBlank()) {
                         vm.emitMessage("Please enter a caption before publishing.")
                         return@Button
                     }
@@ -665,38 +734,67 @@ fun CameraScreen(
                     uploadProgress = 0f
                     musicPlayer.stop()
                     scope.launch {
-                        vm.socialRepo.createReel(
-                            author = myProfile,
-                            caption = caption,
-                            hashtags = hashtags,
-                            musicTrack = selectedMusic,
-                            filterName = selectedFilter,
-                            filterIntensity = filterIntensity.toDouble(),
-                            overlayText = overlayText,
-                            speedLabel = selectedSpeed,
-                            durationSec = totalDuration,
-                            accentIndex = CameraFilters.all.indexOfFirst { it.id == selectedFilter }.toLong().coerceAtLeast(0L),
-                            videoUrl = externalVideoUrl.trim(),
-                            localVideoPath = file?.absolutePath ?: "",
-                            thumbnailBase64 = meta?.thumbnailBase64 ?: "",
-                            trimStartSec = trimStartSec.toLong(),
-                            trimEndSec = trimEndSec.toLong(),
-                            videoFile = if (fitsCloudSync) file else null,
-                            onUploadProgress = { p -> uploadProgress = p }
-                        ).onSuccess {
-                            publishing = false
-                            vm.emitMessage("Reel published with original video!")
-                            onPublished()
-                        }.onFailure {
-                            publishing = false
-                            vm.emitMessage(it.localizedMessage ?: "Failed to publish Reel")
+                        if (forStatus) {
+                            vm.socialRepo.createStatus(
+                                author = myProfile,
+                                kind = "video",
+                                text = caption.ifBlank { overlayText.ifBlank { "Shared a video status" } },
+                                accentIndex = CameraFilters.all.indexOfFirst { it.id == selectedFilter }.toLong().coerceAtLeast(0L),
+                                privacy = "public",
+                                thumbnailBase64 = meta?.thumbnailBase64 ?: "",
+                                musicTrack = selectedMusic,
+                                musicSourceReelId = selectedSourceReelId,
+                                videoUrl = externalVideoUrl.trim(),
+                                localVideoPath = file?.absolutePath ?: ""
+                            ).onSuccess {
+                                publishing = false
+                                vm.emitMessage("24h video status posted!")
+                                onPublished()
+                            }.onFailure {
+                                publishing = false
+                                vm.emitMessage(it.localizedMessage ?: "Failed to post status")
+                            }
+                        } else {
+                            vm.socialRepo.createReel(
+                                author = myProfile,
+                                caption = caption,
+                                hashtags = hashtags,
+                                musicTrack = selectedMusic,
+                                musicSourceReelId = selectedSourceReelId,
+                                filterName = selectedFilter,
+                                filterIntensity = filterIntensity.toDouble(),
+                                overlayText = overlayText,
+                                speedLabel = selectedSpeed,
+                                durationSec = totalDuration,
+                                accentIndex = CameraFilters.all.indexOfFirst { it.id == selectedFilter }.toLong().coerceAtLeast(0L),
+                                videoUrl = externalVideoUrl.trim(),
+                                localVideoPath = file?.absolutePath ?: "",
+                                thumbnailBase64 = meta?.thumbnailBase64 ?: "",
+                                trimStartSec = trimStartSec.toLong(),
+                                trimEndSec = trimEndSec.toLong(),
+                                videoFile = if (fitsCloudSync) file else null,
+                                onUploadProgress = { p -> uploadProgress = p }
+                            ).onSuccess {
+                                publishing = false
+                                vm.emitMessage("Reel published & sound saved to app library!")
+                                onPublished()
+                            }.onFailure {
+                                publishing = false
+                                vm.emitMessage(it.localizedMessage ?: "Failed to publish Reel")
+                            }
                         }
                     }
                 },
                 enabled = !publishing && !processingMedia,
                 modifier = Modifier.fillMaxWidth().height(52.dp).testTag("publish_reel_button")
             ) {
-                Text(if (publishing) "Publishing…" else "Confirm & Publish Reel")
+                Text(
+                    when {
+                        publishing -> "Publishing…"
+                        forStatus -> "Post 24h Video Status"
+                        else -> "Confirm & Publish Reel"
+                    }
+                )
             }
             OutlinedButton(
                 onClick = {

@@ -21,12 +21,10 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -85,7 +83,6 @@ import com.example.ui.screens.MessagesScreen
 import com.example.ui.screens.NotificationsScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ReelsScreen
-import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsSupportScreen
 import com.example.ui.screens.SponsorshipScreen
 import com.example.ui.screens.UserProfileScreen
@@ -106,7 +103,6 @@ private enum class MainTab(
     val testTag: String
 ) {
     HOME("Home", Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
-    SEARCH("Search", Icons.Filled.Search, Icons.Outlined.Search, "nav_search"),
     REELS("Reels", Icons.Filled.Movie, Icons.Outlined.Movie, "nav_reels"),
     ALERTS("Alerts", Icons.Filled.Notifications, Icons.Outlined.Notifications, "nav_alerts"),
     PROFILE("Profile", Icons.Filled.Person, Icons.Outlined.Person, "nav_profile")
@@ -114,7 +110,12 @@ private enum class MainTab(
 
 private sealed interface SubRoute {
     data object None : SubRoute
-    data class Camera(val openGallery: Boolean = false) : SubRoute
+    data class Camera(
+        val openGallery: Boolean = false,
+        val forStatus: Boolean = false,
+        val initialMusicTrack: String = "",
+        val initialMusicSourceReelId: String = ""
+    ) : SubRoute
     data class Messages(val initialChatId: String? = null) : SubRoute
     data class UserProfile(val userId: String) : SubRoute
     data object Live : SubRoute
@@ -248,8 +249,8 @@ private fun FriendSocialRoot(
             text = {
                 Text(
                     buildString {
-                        append("A newer version of Friend Social was published on GitHub (Build #${release.versionCode}). ")
-                        append("Tap Update Now to download and install it right over your current app without losing your login.")
+                        append("A newer version of Friend Social is ready (Build #${release.versionCode}). ")
+                        append("Tap Update Now to download it directly inside the app — then tap the finished download notification to install without losing your login.")
                         if (release.releaseNotes.isNotBlank()) {
                             append("\n\n")
                             append(release.releaseNotes)
@@ -520,10 +521,13 @@ private fun AuthenticatedFriendSocialShell(
                                     vm = vm,
                                     myProfile = myProfile,
                                     openGalleryInitially = sr.openGallery,
+                                    forStatus = sr.forStatus,
+                                    initialMusicTrack = sr.initialMusicTrack,
+                                    initialMusicSourceReelId = sr.initialMusicSourceReelId,
                                     onBack = { subRoute = SubRoute.None },
                                     onPublished = {
                                         subRoute = SubRoute.None
-                                        selectedTab = MainTab.REELS
+                                        selectedTab = if (sr.forStatus) MainTab.HOME else MainTab.REELS
                                     }
                                 )
                                 is SubRoute.Messages -> MessagesScreen(
@@ -578,16 +582,12 @@ private fun AuthenticatedFriendSocialShell(
                                     MainTab.HOME -> HomeScreen(
                                         vm = vm,
                                         myProfile = myProfile,
-                                        onOpenCamera = { subRoute = SubRoute.Camera(false) },
+                                        onOpenCamera = { subRoute = SubRoute.Camera(openGallery = false) },
+                                        onOpenCameraForStatus = { subRoute = SubRoute.Camera(openGallery = false, forStatus = true) },
                                         onOpenMessages = { subRoute = SubRoute.Messages() },
+                                        onOpenChatWith = { chatId -> subRoute = SubRoute.Messages(chatId) },
                                         onOpenLive = { subRoute = SubRoute.Live },
                                         onOpenReels = { selectedTab = MainTab.REELS },
-                                        onOpenUserProfile = { uid -> subRoute = SubRoute.UserProfile(uid) }
-                                    )
-                                    MainTab.SEARCH -> SearchScreen(
-                                        vm = vm,
-                                        myProfile = myProfile,
-                                        onOpenChatWith = { chatId -> subRoute = SubRoute.Messages(chatId) },
                                         onStartCall = { target, type ->
                                             scope.launch {
                                                 vm.socialRepo.startCall(myProfile, target, type)
@@ -599,8 +599,15 @@ private fun AuthenticatedFriendSocialShell(
                                     MainTab.REELS -> ReelsScreen(
                                         vm = vm,
                                         myProfile = myProfile,
-                                        onOpenCamera = { subRoute = SubRoute.Camera(false) },
-                                        onOpenGallery = { subRoute = SubRoute.Camera(true) },
+                                        onOpenCamera = { subRoute = SubRoute.Camera(openGallery = false) },
+                                        onOpenGallery = { subRoute = SubRoute.Camera(openGallery = true) },
+                                        onUseMusic = { trackName, sourceReelId ->
+                                            subRoute = SubRoute.Camera(
+                                                openGallery = false,
+                                                initialMusicTrack = trackName,
+                                                initialMusicSourceReelId = sourceReelId
+                                            )
+                                        },
                                         onOpenUserProfile = { uid -> subRoute = SubRoute.UserProfile(uid) }
                                     )
                                     MainTab.ALERTS -> NotificationsScreen(
@@ -616,6 +623,7 @@ private fun AuthenticatedFriendSocialShell(
                                         onOpenSponsorship = { subRoute = SubRoute.Sponsorship },
                                         onOpenSettingsSupport = { subRoute = SubRoute.SettingsSupport },
                                         onOpenAdminPanel = { subRoute = SubRoute.AdminPanel },
+                                        onOpenReels = { selectedTab = MainTab.REELS },
                                         onSignOut = signOutAction
                                     )
                                 }

@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,33 +17,32 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DynamicFeed
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.LiveTv
-import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
@@ -52,7 +50,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -90,26 +88,27 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
-import com.example.data.PostItem
+import com.example.data.SharedMusicTrack
+import com.example.data.StatusComment
 import com.example.data.StatusStory
-import com.example.data.UiState
 import com.example.data.UserProfile
 import com.example.media.BuiltInMusicLibrary
 import com.example.media.BuiltInMusicPicker
 import com.example.media.BuiltInMusicPlayer
+import com.example.media.VideoPlayerSurface
 import com.example.media.compressImageUriToBase64
 import com.example.media.rememberBase64Image
-import com.example.ui.components.CenteredLoading
 import com.example.ui.components.EmptyLuxuryState
-import com.example.ui.components.ErrorBanner
 import com.example.ui.components.LuxuryAvatar
 import com.example.ui.components.formatRelativeTime
 import com.example.ui.components.gradientForIndex
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.CrimsonAlert
+import com.example.ui.theme.EmeraldOnline
 import com.example.ui.viewmodel.FriendSocialViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -117,36 +116,89 @@ fun HomeScreen(
     vm: FriendSocialViewModel,
     myProfile: UserProfile,
     onOpenCamera: () -> Unit,
+    onOpenCameraForStatus: () -> Unit,
     onOpenMessages: () -> Unit,
+    onOpenChatWith: (String) -> Unit,
     onOpenLive: () -> Unit,
     onOpenReels: () -> Unit,
+    onStartCall: (UserProfile, String) -> Unit = { _, _ -> },
     onOpenUserProfile: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val postsState by vm.posts.collectAsStateWithLifecycle()
     val statuses by vm.statuses.collectAsStateWithLifecycle()
     val blockedIds by vm.blockedIds.collectAsStateWithLifecycle()
     val appSettings by vm.appSettings.collectAsStateWithLifecycle()
     val liveStreams by vm.liveStreams.collectAsStateWithLifecycle()
     val activeUsers by vm.activeUsers.collectAsStateWithLifecycle()
+    val chats by vm.chats.collectAsStateWithLifecycle()
+    val sharedMusic by vm.sharedMusic.collectAsStateWithLifecycle()
     val usersById = remember(activeUsers) { activeUsers.associateBy { it.userId } }
 
-    var showCreateSheet by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showStatusSourceSheet by remember { mutableStateOf(false) }
+    var pendingStatusImageBase64 by remember { mutableStateOf<String?>(null) }
     var activeStatusViewer by remember { mutableStateOf<StatusStory?>(null) }
-    var reportTargetPost by remember { mutableStateOf<PostItem?>(null) }
+
+    // Zero-permission Photo Picker for Status -> Gallery
+    val galleryStatusPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                try {
+                    val b64 = compressImageUriToBase64(context, uri, maxDim = 720)
+                    pendingStatusImageBase64 = b64
+                } catch (_: Exception) {
+                    vm.emitMessage("Could not load selected image")
+                }
+            }
+        }
+    }
+
+    // Build unified chat list: existing conversations sorted by recency + other active users
+    val existingDirectChatByOtherId = remember(chats, myProfile.userId) {
+        chats.filter { !it.isGroup }
+            .mapNotNull { thread ->
+                val otherId = thread.memberUids.firstOrNull { it != myProfile.userId } ?: return@mapNotNull null
+                otherId to thread
+            }
+            .toMap()
+    }
+
+    val filteredUsers = remember(activeUsers, existingDirectChatByOtherId, blockedIds, searchQuery, myProfile.userId) {
+        val q = searchQuery.trim().lowercase()
+        activeUsers
+            .filter { it.userId != myProfile.userId && it.userId !in blockedIds }
+            .filter { u ->
+                if (q.isBlank()) true
+                else u.fullName.lowercase().contains(q) || u.username.lowercase().contains(q)
+            }
+            .sortedWith(
+                compareByDescending<UserProfile> { u ->
+                    existingDirectChatByOtherId[u.userId]?.updatedAt?.toDate()?.time ?: 0L
+                }.thenByDescending { it.online }
+                    .thenBy { it.fullName.lowercase() }
+            )
+    }
+
+    val filteredGroupChats = remember(chats, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        chats.filter { it.isGroup }
+            .filter { if (q.isBlank()) true else it.groupName.lowercase().contains(q) }
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 96.dp)
+            contentPadding = PaddingValues(bottom = 24.dp)
         ) {
             // Top Brand Bar
             item {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Image(
@@ -183,7 +235,7 @@ fun HomeScreen(
                         }
                     }
                     IconButton(onClick = onOpenMessages, modifier = Modifier.testTag("home_messages_button")) {
-                        Icon(Icons.Default.ChatBubbleOutline, contentDescription = "Messages")
+                        Icon(Icons.Default.ChatBubbleOutline, contentDescription = "All Chats & Groups")
                     }
                 }
             }
@@ -206,9 +258,32 @@ fun HomeScreen(
                 }
             }
 
+            // Top Search Bar (replaces bottom Search tab)
+            item {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search friends or chats…") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotBlank()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("home_top_search_input")
+                )
+            }
+
             // Status / Stories Row
             item {
-                Column(modifier = Modifier.padding(top = 8.dp, bottom = 12.dp)) {
+                Column(modifier = Modifier.padding(top = 6.dp, bottom = 10.dp)) {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -218,11 +293,16 @@ fun HomeScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .width(72.dp)
-                                    .clickable { showCreateSheet = true }
+                                    .clickable { showStatusSourceSheet = true }
                                     .testTag("add_status_button")
                             ) {
                                 Box(contentAlignment = Alignment.BottomEnd) {
-                                    LuxuryAvatar(name = myProfile.fullName, imageUrl = myProfile.avatarUrl, avatarBase64 = myProfile.avatarBase64, size = 58.dp)
+                                    LuxuryAvatar(
+                                        name = myProfile.fullName,
+                                        imageUrl = myProfile.avatarUrl,
+                                        avatarBase64 = myProfile.avatarBase64,
+                                        size = 58.dp
+                                    )
                                     Box(
                                         modifier = Modifier
                                             .size(22.dp)
@@ -239,7 +319,12 @@ fun HomeScreen(
                                     }
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                Text("Your Story", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "Your Story",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
 
@@ -271,150 +356,266 @@ fun HomeScreen(
                 }
             }
 
-            // Quick Action Pills (Reels / Live / Camera)
+            // Section Header for Chats
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f).height(48.dp).clickable { onOpenReels() }
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                            Icon(Icons.Default.Movie, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Reels", style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f).height(48.dp).clickable { onOpenLive() }
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                            Icon(Icons.Default.LiveTv, contentDescription = null, tint = CrimsonAlert, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Live (${liveStreams.size})", style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
+                    Text(
+                        "Messages",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        "${filteredUsers.size + filteredGroupChats.size} available",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-                Spacer(Modifier.height(10.dp))
             }
 
-            // Posts Feed
-            when (val state = postsState) {
-                UiState.Loading -> item { CenteredLoading("Loading feed…") }
-                is UiState.Error -> item {
-                    ErrorBanner(state.message, Modifier.padding(16.dp))
-                }
-                is UiState.Success -> {
-                    val visiblePosts = state.data.filterNot { it.authorId in blockedIds }
-                    if (visiblePosts.isEmpty()) {
-                        item {
-                            EmptyLuxuryState(
-                                icon = Icons.Default.DynamicFeed,
-                                title = "Your feed is quiet",
-                                description = "Share the first moment with Friend Social or follow creators in Search.",
-                                action = {
-                                    Button(onClick = { showCreateSheet = true }) {
-                                        Text("Create First Post")
-                                    }
-                                }
+            // Group Chats (if any)
+            items(filteredGroupChats, key = { "grp_${it.id}" }) { group ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clickable { onOpenChatWith(group.id) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        LuxuryAvatar(name = group.groupName.ifBlank { "Group" }, size = 50.dp, ringActive = true)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(group.groupName.ifBlank { "Group Chat" }, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                group.lastMessage.ifBlank { "${group.memberUids.size} members" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                    } else {
-                        items(visiblePosts, key = { it.id }) { post ->
-                            val postAuthor = usersById[post.authorId]
-                            LuxuryPostCard(
-                                post = post,
-                                authorAvatarUrl = postAuthor?.avatarUrl.orEmpty(),
-                                authorAvatarBase64 = postAuthor?.avatarBase64.orEmpty(),
-                                isMine = post.authorId == myProfile.userId,
-                                onLike = {
-                                    scope.launch {
-                                        vm.socialRepo.likePost(post, myProfile)
-                                            .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to like post") }
-                                    }
-                                },
-                                onShare = {
-                                    val send = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, "@${post.authorUsername} on Friend Social: ${post.caption}")
-                                    }
-                                    context.startActivity(Intent.createChooser(send, "Share Post"))
-                                },
-                                onDelete = {
-                                    scope.launch {
-                                        vm.socialRepo.deletePost(post.id)
-                                            .onSuccess { vm.emitMessage("Post deleted") }
-                                            .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to delete post") }
-                                    }
-                                },
-                                onReport = { reportTargetPost = post },
-                                onOpenAuthor = {
-                                    if (post.authorId != myProfile.userId) {
-                                        onOpenUserProfile(post.authorId)
-                                    }
-                                }
-                            )
-                        }
+                        Text(
+                            formatRelativeTime(group.updatedAt?.toDate()?.time ?: 0L),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
-        }
 
-        FloatingActionButton(
-            onClick = { showCreateSheet = true },
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(16.dp)
-                .testTag("home_create_fab")
-        ) {
-            Icon(Icons.Default.Add, contentDescription = "Create post or story")
+            // Direct Chat User List (tapping user name opens direct message screen immediately)
+            if (filteredUsers.isEmpty() && filteredGroupChats.isEmpty()) {
+                item {
+                    EmptyLuxuryState(
+                        icon = Icons.Default.PersonSearch,
+                        title = if (searchQuery.isBlank()) "No friends found yet" else "No matches for \"$searchQuery\"",
+                        description = "Friends who join Friend Social will appear here ready for instant chat and voice/video calls."
+                    )
+                }
+            } else {
+                items(filteredUsers, key = { it.userId }) { user ->
+                    val existingThread = existingDirectChatByOtherId[user.userId]
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .clickable {
+                                if (existingThread != null) {
+                                    onOpenChatWith(existingThread.id)
+                                } else {
+                                    scope.launch {
+                                        vm.socialRepo.openOrCreateChat(myProfile, user)
+                                            .onSuccess { chatId -> onOpenChatWith(chatId) }
+                                            .onFailure { vm.emitMessage(it.localizedMessage ?: "Could not open chat") }
+                                    }
+                                }
+                            }
+                            .testTag("home_chat_user_${user.username}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box {
+                                LuxuryAvatar(
+                                    name = user.fullName,
+                                    imageUrl = user.avatarUrl,
+                                    avatarBase64 = user.avatarBase64,
+                                    size = 52.dp
+                                )
+                                if (user.online) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(13.dp)
+                                            .align(Alignment.BottomEnd)
+                                            .clip(CircleShape)
+                                            .background(EmeraldOnline)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    user.fullName,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = existingThread?.lastMessage?.takeIf { it.isNotBlank() }
+                                        ?: "@${user.username} • Tap to message",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { onStartCall(user, "voice") },
+                                modifier = Modifier.testTag("home_audio_call_${user.username}")
+                            ) {
+                                Icon(Icons.Default.Call, contentDescription = "Audio Call", tint = ChampagneGold)
+                            }
+                            IconButton(
+                                onClick = { onStartCall(user, "video") },
+                                modifier = Modifier.testTag("home_video_call_${user.username}")
+                            ) {
+                                Icon(Icons.Default.Videocam, contentDescription = "Video Call", tint = ChampagneGold)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
-    if (showCreateSheet) {
-        CreatePostOrStorySheet(
-            onDismiss = { showCreateSheet = false },
-            onPublishPost = { caption, accent, thumbB64 ->
-                scope.launch {
-                    vm.socialRepo.createPost(myProfile, caption, accent, thumbnailBase64 = thumbB64)
-                        .onSuccess {
-                            showCreateSheet = false
-                            vm.emitMessage("Post shared to feed")
+    // 2-Option Status Source Chooser: 1. Gallery, 2. Camera
+    if (showStatusSourceSheet) {
+        ModalBottomSheet(onDismissRequest = { showStatusSourceSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Add to Your Status", style = MaterialTheme.typography.headlineSmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(112.dp)
+                            .clickable {
+                                showStatusSourceSheet = false
+                                galleryStatusPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
+                            .testTag("status_source_gallery")
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(32.dp))
+                            Spacer(Modifier.height(8.dp))
+                            Text("Gallery", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                         }
-                        .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to publish post") }
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(112.dp)
+                            .clickable {
+                                showStatusSourceSheet = false
+                                onOpenCameraForStatus()
+                            }
+                            .testTag("status_source_camera")
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Default.CameraAlt, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(32.dp))
+                            Spacer(Modifier.height(8.dp))
+                            Text("Camera", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                        }
+                    }
                 }
-            },
-            onPublishStory = { text, accent, privacy, thumbB64, musicTrack ->
+                TextButton(
+                    onClick = {
+                        showStatusSourceSheet = false
+                        pendingStatusImageBase64 = ""
+                    },
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                ) {
+                    Text("Or write a Text Status")
+                }
+                Spacer(Modifier.height(8.dp))
+            }
+        }
+    }
+
+    // Status Composer Sheet (pre-filled with Gallery photo if selected, supports shared app sounds)
+    pendingStatusImageBase64?.let { initialB64 ->
+        CreateStatusSheet(
+            vm = vm,
+            sharedMusic = sharedMusic,
+            initialImageBase64 = initialB64,
+            onDismiss = { pendingStatusImageBase64 = null },
+            onPublishStory = { text, accent, privacy, thumbB64, musicTrack, sourceReelId ->
                 scope.launch {
                     vm.socialRepo.createStatus(
-                        myProfile,
+                        author = myProfile,
                         kind = if (thumbB64.isNotBlank()) "photo" else "text",
                         text = text,
                         accentIndex = accent,
                         privacy = privacy,
                         thumbnailBase64 = thumbB64,
-                        musicTrack = musicTrack
-                    )
-                        .onSuccess {
-                            showCreateSheet = false
-                            vm.emitMessage("24h Status posted")
-                        }
-                        .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to post status") }
+                        musicTrack = musicTrack,
+                        musicSourceReelId = sourceReelId
+                    ).onSuccess {
+                        pendingStatusImageBase64 = null
+                        vm.emitMessage("24h Status posted")
+                    }.onFailure {
+                        vm.emitMessage(it.localizedMessage ?: "Failed to post status")
+                    }
                 }
             }
         )
     }
 
+    // Full-screen Status Viewer with Music + Video + Live Comments
     activeStatusViewer?.let { story ->
         val storyAuthor = usersById[story.authorId]
         StatusViewerDialog(
+            vm = vm,
+            myProfile = myProfile,
             story = story,
             authorAvatarUrl = storyAuthor?.avatarUrl.orEmpty(),
             authorAvatarBase64 = storyAuthor?.avatarBase64.orEmpty(),
@@ -440,162 +641,25 @@ fun HomeScreen(
             onDismiss = { activeStatusViewer = null }
         )
     }
-
-    reportTargetPost?.let { post ->
-        ReportReasonDialog(
-            title = "Report Post",
-            onDismiss = { reportTargetPost = null },
-            onSubmit = { reason ->
-                scope.launch {
-                    vm.sponsorRepo.submitReport("post", post.id, reason, post.caption.take(160))
-                        .onSuccess { vm.emitMessage("Report submitted for moderation") }
-                        .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to submit report") }
-                    reportTargetPost = null
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun LuxuryPostCard(
-    post: PostItem,
-    authorAvatarUrl: String,
-    authorAvatarBase64: String,
-    isMine: Boolean,
-    onLike: () -> Unit,
-    onShare: () -> Unit,
-    onDelete: () -> Unit,
-    onReport: () -> Unit,
-    onOpenAuthor: () -> Unit = {}
-) {
-    var likedLocal by remember(post.id) { mutableStateOf(false) }
-    val postImage = rememberBase64Image(post.thumbnailBase64)
-
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f).clickable { onOpenAuthor() }
-                ) {
-                    LuxuryAvatar(
-                        name = post.authorName.ifBlank { post.authorUsername },
-                        imageUrl = authorAvatarUrl,
-                        avatarBase64 = authorAvatarBase64,
-                        size = 40.dp
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(post.authorName.ifBlank { post.authorUsername }, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "@${post.authorUsername} • ${formatRelativeTime(post.createdAt?.toDate()?.time ?: 0L)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                if (isMine) {
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete post", tint = CrimsonAlert, modifier = Modifier.size(18.dp))
-                    }
-                } else {
-                    IconButton(onClick = onReport) {
-                        Icon(Icons.Default.Flag, contentDescription = "Report post", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            if (postImage != null) {
-                Image(
-                    bitmap = postImage,
-                    contentDescription = post.caption,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(240.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                )
-                Spacer(Modifier.height(10.dp))
-                Text(post.caption, style = MaterialTheme.typography.bodyLarge)
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(188.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(gradientForIndex(post.accentIndex))
-                ) {
-                    if (post.accentIndex % 2L == 0L) {
-                        Image(
-                            painter = painterResource(R.drawable.img_luxury_cover_1797664105421),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            alpha = 0.35f,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    Text(
-                        text = post.caption,
-                        style = MaterialTheme.typography.headlineSmall.copy(color = Color.White),
-                        textAlign = TextAlign.Center,
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.align(Alignment.Center).padding(20.dp)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = {
-                    likedLocal = true
-                    onLike()
-                }) {
-                    Icon(
-                        if (likedLocal) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "Like post",
-                        tint = if (likedLocal) CrimsonAlert else MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                Text("${post.likesCount}", style = MaterialTheme.typography.labelLarge)
-                Spacer(Modifier.width(12.dp))
-                TextButton(onClick = onShare) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Share")
-                }
-            }
-        }
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CreatePostOrStorySheet(
+private fun CreateStatusSheet(
+    vm: FriendSocialViewModel,
+    sharedMusic: List<SharedMusicTrack>,
+    initialImageBase64: String,
     onDismiss: () -> Unit,
-    onPublishPost: (String, Long, String) -> Unit,
-    onPublishStory: (String, Long, String, String, String) -> Unit
+    onPublishStory: (String, Long, String, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var mode by remember { mutableStateOf("post") }
     var text by remember { mutableStateOf("") }
     var accent by remember { mutableLongStateOf(0L) }
     var privacy by remember { mutableStateOf("public") }
-    var selectedImageBase64 by remember { mutableStateOf("") }
+    var selectedImageBase64 by remember { mutableStateOf(initialImageBase64) }
     var selectedMusic by remember { mutableStateOf(BuiltInMusicLibrary.ORIGINAL_SOUND) }
+    var selectedSourceReelId by remember { mutableStateOf("") }
     var previewingTrack by remember { mutableStateOf<String?>(null) }
     val musicPlayer = remember { BuiltInMusicPlayer(context) }
     val previewBitmap = rememberBase64Image(selectedImageBase64)
@@ -635,20 +699,12 @@ private fun CreatePostOrStorySheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Create Moment", style = MaterialTheme.typography.headlineSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilterChip(selected = mode == "post", onClick = {
-                        mode = "post"
-                        musicPlayer.stop()
-                        previewingTrack = null
-                    }, label = { Text("Home Post") })
-                    FilterChip(selected = mode == "story", onClick = { mode = "story" }, label = { Text("24h Story") })
-                }
+                Text("Post 24h Status", style = MaterialTheme.typography.headlineSmall)
                 if (previewBitmap != null) {
-                    Box(modifier = Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(14.dp))) {
+                    Box(modifier = Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(14.dp))) {
                         Image(
                             bitmap = previewBitmap,
-                            contentDescription = "Selected photo",
+                            contentDescription = "Selected status photo",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -665,15 +721,15 @@ private fun CreatePostOrStorySheet(
                 }) {
                     Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (selectedImageBase64.isBlank()) "Attach Photo from Gallery" else "Change Gallery Photo")
+                    Text(if (selectedImageBase64.isBlank()) "Pick Photo from Gallery" else "Change Gallery Photo")
                 }
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { text = it.take(if (mode == "post") 1000 else 300) },
-                    label = { Text(if (mode == "post") "Write your post…" else "Write your status…") },
+                    onValueChange = { text = it.take(300) },
+                    label = { Text("Add caption or status text…") },
                     minLines = 2,
                     maxLines = 4,
-                    modifier = Modifier.fillMaxWidth().testTag("create_moment_input")
+                    modifier = Modifier.fillMaxWidth().testTag("create_status_input")
                 )
                 Text("Backdrop Mood", style = MaterialTheme.typography.labelLarge)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -692,53 +748,76 @@ private fun CreatePostOrStorySheet(
                         }
                     }
                 }
-                if (mode == "story") {
-                    BuiltInMusicPicker(
-                        selectedTrack = selectedMusic,
-                        previewingTrack = previewingTrack,
-                        onSelect = { selectedMusic = it },
-                        onTogglePreview = { trackId ->
-                            if (trackId == BuiltInMusicLibrary.ORIGINAL_SOUND || previewingTrack == trackId) {
-                                musicPlayer.stop()
-                                previewingTrack = null
-                            } else {
-                                previewingTrack = trackId
-                                scope.launch { musicPlayer.playTrack(trackId, volume = 0.65f, muted = false) }
+                BuiltInMusicPicker(
+                    selectedTrack = selectedMusic,
+                    previewingTrack = previewingTrack,
+                    sharedTracks = sharedMusic,
+                    selectedSourceReelId = selectedSourceReelId,
+                    onSelect = {
+                        selectedMusic = it
+                        selectedSourceReelId = ""
+                    },
+                    onTogglePreview = { trackId ->
+                        if (trackId == BuiltInMusicLibrary.ORIGINAL_SOUND || previewingTrack == trackId) {
+                            musicPlayer.stop()
+                            previewingTrack = null
+                        } else {
+                            previewingTrack = trackId
+                            scope.launch { musicPlayer.playTrack(trackId, volume = 0.65f, muted = false) }
+                        }
+                    },
+                    onSelectShared = { sTrack ->
+                        val key = if (sTrack.sourceReelId.isNotBlank()) "reel:${sTrack.sourceReelId}" else sTrack.builtInTrackId.ifBlank { sTrack.id }
+                        selectedMusic = sTrack.title
+                        selectedSourceReelId = sTrack.sourceReelId
+                        if (previewingTrack == key) {
+                            musicPlayer.stop()
+                            previewingTrack = null
+                        } else {
+                            previewingTrack = key
+                            scope.launch {
+                                if (sTrack.sourceReelId.isNotBlank()) {
+                                    val file = vm.socialRepo.downloadReelVideoById(context, sTrack.sourceReelId)
+                                    if (file != null) musicPlayer.playFile(file, key, volume = 0.65f, muted = false)
+                                } else if (sTrack.builtInTrackId.isNotBlank()) {
+                                    musicPlayer.playTrack(sTrack.builtInTrackId, volume = 0.65f, muted = false)
+                                }
                             }
                         }
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FilterChip(selected = privacy == "public", onClick = { privacy = "public" }, label = { Text("Public") })
-                        FilterChip(selected = privacy == "followers", onClick = { privacy = "followers" }, label = { Text("Followers Only") })
                     }
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilterChip(selected = privacy == "public", onClick = { privacy = "public" }, label = { Text("Public") })
+                    FilterChip(selected = privacy == "followers", onClick = { privacy = "followers" }, label = { Text("Followers Only") })
                 }
                 Spacer(Modifier.height(6.dp))
             }
 
-            // Pinned Publish Button — always visible on screen regardless of music picker or photo height
             Button(
                 onClick = {
                     val caption = text.ifBlank { if (selectedImageBase64.isNotBlank()) "Shared a photo" else "" }
                     if (caption.isBlank()) return@Button
                     musicPlayer.stop()
-                    if (mode == "post") onPublishPost(caption, accent, selectedImageBase64)
-                    else onPublishStory(caption, accent, privacy, selectedImageBase64, selectedMusic)
+                    onPublishStory(caption, accent, privacy, selectedImageBase64, selectedMusic, selectedSourceReelId)
                 },
                 enabled = text.isNotBlank() || selectedImageBase64.isNotBlank(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 10.dp, bottom = 18.dp)
                     .height(50.dp)
-                    .testTag("publish_moment_button")
+                    .testTag("publish_status_button")
             ) {
-                Text(if (mode == "post") "Publish Post" else "Post 24h Status")
+                Text("Post 24h Status")
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun StatusViewerDialog(
+    vm: FriendSocialViewModel,
+    myProfile: UserProfile,
     story: StatusStory,
     authorAvatarUrl: String,
     authorAvatarBase64: String,
@@ -749,24 +828,45 @@ private fun StatusViewerDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val musicPlayer = remember { BuiltInMusicPlayer(context) }
     var muted by remember { mutableStateOf(false) }
-    var paused by remember { mutableStateOf(false) }
+    var holdPaused by remember { mutableStateOf(false) }
+    var showCommentsSheet by remember { mutableStateOf(false) }
+    var commentDraft by remember { mutableStateOf("") }
     var progress by remember(story.id) { mutableFloatStateOf(0f) }
-    val hasMusic = story.musicTrack.isNotBlank() && story.musicTrack != BuiltInMusicLibrary.ORIGINAL_SOUND
+
+    val comments by remember(story.id) { vm.socialRepo.observeStatusComments(story.id) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val paused = holdPaused || showCommentsSheet
+    val hasMusic = story.musicSourceReelId.isNotBlank() ||
+        (story.musicTrack.isNotBlank() && story.musicTrack != BuiltInMusicLibrary.ORIGINAL_SOUND)
+    val localVideoSource = remember(story.localVideoPath, story.videoUrl) {
+        when {
+            story.localVideoPath.isNotBlank() && File(story.localVideoPath).exists() -> story.localVideoPath
+            story.videoUrl.startsWith("http") -> story.videoUrl
+            else -> ""
+        }
+    }
 
     LaunchedEffect(story.id) { onViewed() }
 
-    // Play built-in status music automatically if attached
-    LaunchedEffect(story.id, story.musicTrack, muted, paused) {
+    LaunchedEffect(story.id, story.musicTrack, story.musicSourceReelId, muted, paused) {
         if (hasMusic && !paused) {
-            musicPlayer.playTrack(story.musicTrack, volume = 0.65f, muted = muted)
+            if (story.musicSourceReelId.isNotBlank()) {
+                val file = vm.socialRepo.downloadReelVideoById(context, story.musicSourceReelId)
+                if (file != null) {
+                    musicPlayer.playFile(file, "reel:${story.musicSourceReelId}", volume = 0.65f, muted = muted)
+                }
+            } else {
+                musicPlayer.playTrack(story.musicTrack, volume = 0.65f, muted = muted)
+            }
         } else {
             musicPlayer.setMuted(true)
         }
     }
 
-    // Auto-close story cleanly after 7 seconds (hold anywhere on screen to pause)
     LaunchedEffect(story.id, paused) {
         val totalMs = 7000f
         val stepMs = 50L
@@ -802,28 +902,42 @@ private fun StatusViewerDialog(
                 .pointerInput(story.id) {
                     detectTapGestures(
                         onPress = {
-                            paused = true
+                            holdPaused = true
                             tryAwaitRelease()
-                            paused = false
+                            holdPaused = false
                         }
                     )
                 }
         ) {
-            if (storyImg != null) {
-                Image(
-                    bitmap = storyImg,
-                    contentDescription = story.contentText,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
+            when {
+                localVideoSource.isNotBlank() -> {
+                    VideoPlayerSurface(
+                        source = localVideoSource,
+                        playing = !paused,
+                        muted = muted || hasMusic,
+                        speed = 1f,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)))
+                }
+                storyImg != null -> {
+                    Image(
+                        bitmap = storyImg,
+                        contentDescription = story.contentText,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
+                }
             }
 
             Column(
-                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal = 16.dp, vertical = 14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Auto-close progress bar
                 LinearProgressIndicator(
                     progress = { progress },
                     color = ChampagneGold,
@@ -856,11 +970,11 @@ private fun StatusViewerDialog(
                             )
                         }
                     }
-                    if (hasMusic) {
+                    if (hasMusic || localVideoSource.isNotBlank()) {
                         IconButton(onClick = { muted = !muted }) {
                             Icon(
                                 if (muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                                contentDescription = "Toggle status music",
+                                contentDescription = "Toggle status audio",
                                 tint = ChampagneGold
                             )
                         }
@@ -882,25 +996,33 @@ private fun StatusViewerDialog(
                 }
             }
 
-            if (storyImg == null || story.contentText.isNotBlank()) {
+            if ((storyImg == null && localVideoSource.isBlank()) || story.contentText.isNotBlank()) {
                 Text(
                     text = story.contentText.ifBlank { "Shared a moment" },
-                    style = if (storyImg != null) MaterialTheme.typography.headlineSmall.copy(color = Color.White) else MaterialTheme.typography.displayMedium.copy(color = Color.White),
+                    style = if (storyImg != null || localVideoSource.isNotBlank()) {
+                        MaterialTheme.typography.headlineSmall.copy(color = Color.White)
+                    } else {
+                        MaterialTheme.typography.displayMedium.copy(color = Color.White)
+                    },
                     textAlign = TextAlign.Center,
                     modifier = Modifier
-                        .align(if (storyImg != null) Alignment.BottomCenter else Alignment.Center)
-                        .padding(horizontal = 24.dp, vertical = if (storyImg != null) 88.dp else 24.dp)
+                        .align(if (storyImg != null || localVideoSource.isNotBlank()) Alignment.BottomCenter else Alignment.Center)
+                        .padding(horizontal = 24.dp, vertical = if (storyImg != null || localVideoSource.isNotBlank()) 112.dp else 24.dp)
                 )
             }
 
+            // Bottom bar: Music pill + Views + Comment button
             Column(
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (hasMusic) {
                     Surface(
-                        color = Color.Black.copy(alpha = 0.45f),
+                        color = Color.Black.copy(alpha = 0.48f),
                         shape = RoundedCornerShape(999.dp)
                     ) {
                         Row(
@@ -909,14 +1031,127 @@ private fun StatusViewerDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(Icons.Default.MusicNote, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(14.dp))
-                            Text(story.musicTrack, color = ChampagneGold, style = MaterialTheme.typography.labelSmall)
+                            Text(story.musicTrack.ifBlank { "Saved App Sound" }, color = ChampagneGold, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Visibility, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("${story.viewsCount} views • ${if (paused) "Paused" else "Auto-closing"}", color = Color.White, style = MaterialTheme.typography.labelLarge)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Visibility, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "${story.viewsCount} views • ${if (paused) "Paused" else "Live"}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .clickable { showCommentsSheet = true }
+                            .testTag("status_comment_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.ChatBubbleOutline, contentDescription = "Comments", tint = ChampagneGold, modifier = Modifier.size(16.dp))
+                            Text("Comment (${comments.size})", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+
+            // Live Status Comments Sheet Overlay
+            if (showCommentsSheet) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .imePadding()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Status Comments (${comments.size})", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { showCommentsSheet = false }) {
+                                Icon(Icons.Default.Close, contentDescription = "Close comments")
+                            }
+                        }
+                        HorizontalDivider()
+                        if (comments.isEmpty()) {
+                            Text(
+                                "No comments yet. Say something!",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().height(180.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(comments, key = { it.id }) { item ->
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .padding(10.dp)
+                                    ) {
+                                        Text(
+                                            "@${item.authorUsername}",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = ChampagneGold
+                                        )
+                                        Text(item.body, style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = commentDraft,
+                                onValueChange = { commentDraft = it.take(400) },
+                                placeholder = { Text("Write a comment…") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("status_comment_input")
+                            )
+                            IconButton(
+                                onClick = {
+                                    val body = commentDraft.trim()
+                                    if (body.isNotEmpty()) {
+                                        scope.launch {
+                                            vm.socialRepo.addStatusComment(story, myProfile, body)
+                                                .onSuccess { commentDraft = "" }
+                                                .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to comment") }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("status_comment_send")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send comment", tint = ChampagneGold)
+                            }
+                        }
+                    }
                 }
             }
         }

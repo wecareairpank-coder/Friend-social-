@@ -15,6 +15,7 @@ import com.example.data.PaymentRecord
 import com.example.data.PostItem
 import com.example.data.ReelItem
 import com.example.data.ReportItem
+import com.example.data.SharedMusicTrack
 import com.example.data.SponsorshipAdminRepository
 import com.example.data.SponsorshipCampaign
 import com.example.data.SponsorshipPackage
@@ -71,6 +72,15 @@ class FriendSocialViewModel(
 
     val posts: StateFlow<UiState<List<PostItem>>> = socialRepo.observePosts().toUiState("posts")
     val reels: StateFlow<UiState<List<ReelItem>>> = socialRepo.observeReels().toUiState("reels")
+    val likedReelIds: StateFlow<Set<String>> = socialRepo.observeLikedReelIds(currentUserId)
+        .safeCatch(emptySet(), "likedReelIds")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+    val savedReelIds: StateFlow<Set<String>> = socialRepo.observeSavedReelIds(currentUserId)
+        .safeCatch(emptySet(), "savedReelIds")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+    val sharedMusic: StateFlow<List<SharedMusicTrack>> = socialRepo.observeSharedMusic()
+        .safeCatch(emptyList(), "sharedMusic")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
     val statuses: StateFlow<List<StatusStory>> = socialRepo.observeActiveStatuses()
         .safeCatch(emptyList(), "statuses")
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())

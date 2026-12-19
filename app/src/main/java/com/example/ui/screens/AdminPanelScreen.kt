@@ -15,9 +15,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -79,7 +83,7 @@ fun AdminPanelScreen(
     val logs by vm.adminLogs.collectAsStateWithLifecycle()
 
     var tab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Overview", "Users", "Reels", "Reports", "Sponsors", "Packages", "Settings")
+    val tabs = listOf("Overview", "Users", "Reels", "Reports", "Sponsors", "Packages", "Notify", "Settings")
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         ScreenBackHeader(title = "Admin Dashboard", subtitle = "RBAC Verified • Full Platform Control", onBack = onBack)
@@ -253,13 +257,165 @@ fun AdminPanelScreen(
             }
 
             6 -> {
+                var sendToAll by remember { mutableStateOf(true) }
+                var selectedUserId by remember { mutableStateOf<String?>(null) }
+                var userFilter by remember { mutableStateOf("") }
+                var notifTitle by remember { mutableStateOf("") }
+                var notifBody by remember { mutableStateOf("") }
+                var sending by remember { mutableStateOf(false) }
+
+                val matchingUsers = remember(users, userFilter) {
+                    val q = userFilter.trim().lowercase()
+                    if (q.isBlank()) users else users.filter {
+                        it.fullName.lowercase().contains(q) || it.username.lowercase().contains(q)
+                    }
+                }
+
+                LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    item {
+                        Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text("Send Notification / Offer", style = MaterialTheme.typography.titleMedium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = sendToAll,
+                                        onClick = { sendToAll = true },
+                                        label = { Text("All Users (${users.size})") }
+                                    )
+                                    FilterChip(
+                                        selected = !sendToAll,
+                                        onClick = { sendToAll = false },
+                                        label = { Text("Single User") }
+                                    )
+                                }
+                                if (!sendToAll) {
+                                    OutlinedTextField(
+                                        value = userFilter,
+                                        onValueChange = { userFilter = it },
+                                        label = { Text("Search recipient user…") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = notifTitle,
+                                    onValueChange = { notifTitle = it.take(100) },
+                                    label = { Text(if (sendToAll) "Offer / Announcement Title" else "Notification Title") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = notifBody,
+                                    onValueChange = { notifBody = it.take(300) },
+                                    label = { Text("Message Body") },
+                                    minLines = 3,
+                                    maxLines = 5,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    enabled = !sending && notifTitle.isNotBlank() && notifBody.isNotBlank() && (sendToAll || !selectedUserId.isNullOrBlank()),
+                                    onClick = {
+                                        sending = true
+                                        scope.launch {
+                                            if (sendToAll) {
+                                                vm.sponsorRepo.broadcastAdminNotificationToAll(
+                                                    userIds = users.map { it.userId },
+                                                    title = notifTitle,
+                                                    body = notifBody,
+                                                    kind = "admin_offer"
+                                                ).onSuccess { count ->
+                                                    notifTitle = ""
+                                                    notifBody = ""
+                                                    vm.emitMessage("Sent offer notification to $count users!")
+                                                }.onFailure {
+                                                    vm.emitMessage(it.localizedMessage ?: "Broadcast failed")
+                                                }
+                                            } else {
+                                                val targetId = selectedUserId.orEmpty()
+                                                vm.sponsorRepo.sendAdminNotificationToUser(
+                                                    targetUserId = targetId,
+                                                    title = notifTitle,
+                                                    body = notifBody,
+                                                    kind = "admin_message"
+                                                ).onSuccess {
+                                                    notifTitle = ""
+                                                    notifBody = ""
+                                                    vm.emitMessage("Notification sent to user!")
+                                                }.onFailure {
+                                                    vm.emitMessage(it.localizedMessage ?: "Send failed")
+                                                }
+                                            }
+                                            sending = false
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().height(50.dp)
+                                ) {
+                                    Text(
+                                        when {
+                                            sending -> "Sending…"
+                                            sendToAll -> "Broadcast to All Users"
+                                            else -> "Send to Selected User"
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (!sendToAll) {
+                        items(matchingUsers, key = { it.userId }) { u ->
+                            val isSelected = selectedUserId == u.userId
+                            Surface(
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    if (isSelected) 1.5.dp else 1.dp,
+                                    if (isSelected) ChampagneGold else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(u.fullName, style = MaterialTheme.typography.titleSmall)
+                                        Text("@${u.username}", style = MaterialTheme.typography.labelSmall, color = ChampagneGold)
+                                    }
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = { selectedUserId = u.userId },
+                                        label = { Text(if (isSelected) "Selected" else "Pick") }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            7 -> {
                 var sponsorOn by remember(appSettings) { mutableStateOf(appSettings.sponsorshipsEnabled) }
                 var liveOn by remember(appSettings) { mutableStateOf(appSettings.liveStreamingEnabled) }
                 var callOn by remember(appSettings) { mutableStateOf(appSettings.callingEnabled) }
                 var supportEmail by remember(appSettings) { mutableStateOf(appSettings.supportEmail) }
                 var banner by remember(appSettings) { mutableStateOf(appSettings.announcementBanner) }
+                var upiOn by remember(appSettings) { mutableStateOf(appSettings.upiEnabled) }
+                var razorpayOn by remember(appSettings) { mutableStateOf(appSettings.razorpayEnabled) }
+                var upiId by remember(appSettings) { mutableStateOf(appSettings.upiId) }
+                var upiPayeeName by remember(appSettings) { mutableStateOf(appSettings.upiPayeeName) }
+                var razorpayKeyId by remember(appSettings) { mutableStateOf(appSettings.razorpayKeyId) }
+                var bankDetails by remember(appSettings) { mutableStateOf(appSettings.bankDetails) }
+                var paymentInstructions by remember(appSettings) { mutableStateOf(appSettings.paymentInstructions) }
 
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("Platform Features", style = MaterialTheme.typography.titleMedium, color = ChampagneGold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Sponsorships Enabled", modifier = Modifier.weight(1f))
                         Switch(checked = sponsorOn, onCheckedChange = { sponsorOn = it })
@@ -272,8 +428,30 @@ fun AdminPanelScreen(
                         Text("Voice & Video Calling", modifier = Modifier.weight(1f))
                         Switch(checked = callOn, onCheckedChange = { callOn = it })
                     }
-                    OutlinedTextField(value = supportEmail, onValueChange = { supportEmail = it }, label = { Text("Customer Support Email") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = supportEmail, onValueChange = { supportEmail = it }, label = { Text("Customer Support Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = banner, onValueChange = { banner = it }, label = { Text("Announcement Banner") }, modifier = Modifier.fillMaxWidth())
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Text("Payment Method Setup", style = MaterialTheme.typography.titleMedium, color = ChampagneGold)
+                    Text(
+                        "Store public payment display info only (never enter private API secret keys).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("UPI Payments Enabled", modifier = Modifier.weight(1f))
+                        Switch(checked = upiOn, onCheckedChange = { upiOn = it })
+                    }
+                    OutlinedTextField(value = upiId, onValueChange = { upiId = it }, label = { Text("UPI ID (e.g. name@upi)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = upiPayeeName, onValueChange = { upiPayeeName = it }, label = { Text("UPI Merchant / Payee Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Razorpay Enabled", modifier = Modifier.weight(1f))
+                        Switch(checked = razorpayOn, onCheckedChange = { razorpayOn = it })
+                    }
+                    OutlinedTextField(value = razorpayKeyId, onValueChange = { razorpayKeyId = it }, label = { Text("Razorpay Public Key ID (rzp_...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = bankDetails, onValueChange = { bankDetails = it }, label = { Text("Bank Details (optional)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = paymentInstructions, onValueChange = { paymentInstructions = it }, label = { Text("Payment Instructions for Users") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+
                     Button(onClick = {
                         scope.launch {
                             vm.sponsorRepo.updateAppSettingsAdmin(
@@ -283,13 +461,21 @@ fun AdminPanelScreen(
                                     callingEnabled = callOn,
                                     minWatchSeconds = appSettings.minWatchSeconds,
                                     supportEmail = supportEmail,
-                                    announcementBanner = banner
+                                    announcementBanner = banner,
+                                    upiId = upiId,
+                                    upiPayeeName = upiPayeeName,
+                                    razorpayKeyId = razorpayKeyId,
+                                    upiEnabled = upiOn,
+                                    razorpayEnabled = razorpayOn,
+                                    bankDetails = bankDetails,
+                                    paymentInstructions = paymentInstructions
                                 )
-                            ).onSuccess { vm.emitMessage("App settings updated") }
+                            ).onSuccess { vm.emitMessage("Settings & payment methods saved!") }
                         }
                     }, modifier = Modifier.fillMaxWidth().height(50.dp)) {
-                        Text("Save Global Settings")
+                        Text("Save Settings & Payment Setup")
                     }
+                    Spacer(Modifier.height(24.dp))
                 }
             }
         }

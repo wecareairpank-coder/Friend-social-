@@ -93,6 +93,7 @@ data class ReelItem(
     val caption: String = "",
     val hashtags: String = "",
     val musicTrack: String = "",
+    val musicSourceReelId: String = "",
     val filterName: String = "Original",
     val filterIntensity: Double = 1.0,
     val videoUrl: String = "",
@@ -137,11 +138,39 @@ data class StatusStory(
     val contentText: String = "",
     val thumbnailBase64: String = "",
     val musicTrack: String = "",
+    val musicSourceReelId: String = "",
+    val videoUrl: String = "",
+    val localVideoPath: String = "",
     val accentIndex: Long = 0L,
     val privacy: String = "public",
     val viewsCount: Long = 0L,
+    val commentsCount: Long = 0L,
     val status: String = "active",
     val expiresAtMs: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class StatusComment(
+    @DocumentId val id: String = "",
+    val authorId: String = "",
+    val authorUsername: String = "",
+    val authorName: String = "",
+    val body: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SharedMusicTrack(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val creatorId: String = "",
+    val creatorUsername: String = "",
+    val sourceReelId: String = "",
+    val builtInTrackId: String = "",
+    val usesCount: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
@@ -326,7 +355,14 @@ data class AppSettings(
     val callingEnabled: Boolean = true,
     val minWatchSeconds: Long = 3L,
     val supportEmail: String = "saidull8011003074@gmail.com",
-    val announcementBanner: String = ""
+    val announcementBanner: String = "",
+    val upiId: String = "",
+    val upiPayeeName: String = "Friend Social",
+    val razorpayKeyId: String = "",
+    val upiEnabled: Boolean = true,
+    val razorpayEnabled: Boolean = true,
+    val bankDetails: String = "",
+    val paymentInstructions: String = ""
 )
 
 @Keep

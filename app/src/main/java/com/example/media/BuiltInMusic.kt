@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.SharedMusicTrack
 import com.example.ui.theme.ChampagneGold
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -254,6 +255,41 @@ class BuiltInMusicPlayer(private val context: Context) {
         }
     }
 
+    fun playFile(file: File, key: String, volume: Float = 0.6f, muted: Boolean = false) {
+        if (!file.exists() || file.length() <= 0L) {
+            stop()
+            return
+        }
+        if (activeTrackId == key && player != null) {
+            setMuted(muted, volume)
+            try {
+                if (player?.isPlaying == false) player?.start()
+            } catch (_: Exception) {
+            }
+            return
+        }
+        stop()
+        try {
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                setDataSource(file.absolutePath)
+                isLooping = true
+                val vol = if (muted) 0f else volume.coerceIn(0f, 1f)
+                setVolume(vol, vol)
+                setOnPreparedListener { start() }
+                prepareAsync()
+            }
+            player = mp
+            activeTrackId = key
+        } catch (_: Exception) {
+        }
+    }
+
     fun setMuted(muted: Boolean, volume: Float = 0.55f) {
         try {
             val vol = if (muted) 0f else volume.coerceIn(0f, 1f)
@@ -285,6 +321,9 @@ fun BuiltInMusicPicker(
     previewingTrack: String?,
     onSelect: (String) -> Unit,
     onTogglePreview: (String) -> Unit,
+    sharedTracks: List<SharedMusicTrack> = emptyList(),
+    selectedSourceReelId: String = "",
+    onSelectShared: ((SharedMusicTrack) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -293,14 +332,14 @@ fun BuiltInMusicPicker(
             Spacer(Modifier.width(6.dp))
             Text("Friend Social Music", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.weight(1f))
-            Text("Built-in • Tap to preview", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Tap to preview", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.horizontalScroll(rememberScrollState())
         ) {
             BuiltInMusicLibrary.tracks.forEach { track ->
-                val isSelected = selectedTrack == track.id
+                val isSelected = selectedSourceReelId.isBlank() && selectedTrack == track.id
                 val isPreviewing = previewingTrack == track.id && track.style != "none"
                 Surface(
                     color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
@@ -343,6 +382,61 @@ fun BuiltInMusicPicker(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (isPreviewing) ChampagneGold else MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (sharedTracks.isNotEmpty() && onSelectShared != null) {
+            Spacer(Modifier.size(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.MusicNote, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Saved App Sounds", style = MaterialTheme.typography.titleSmall)
+                Spacer(Modifier.weight(1f))
+                Text("${sharedTracks.size} uploaded", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState())
+            ) {
+                sharedTracks.take(20).forEach { sTrack ->
+                    val key = if (sTrack.sourceReelId.isNotBlank()) "reel:${sTrack.sourceReelId}" else sTrack.builtInTrackId.ifBlank { sTrack.id }
+                    val isSelected = (sTrack.sourceReelId.isNotBlank() && selectedSourceReelId == sTrack.sourceReelId) ||
+                        (sTrack.sourceReelId.isBlank() && selectedSourceReelId.isBlank() && selectedTrack == sTrack.title)
+                    val isPreviewing = previewingTrack == key
+                    Surface(
+                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(
+                            if (isSelected) 1.5.dp else 1.dp,
+                            if (isSelected) ChampagneGold else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier.clickable { onSelectShared(sTrack) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (isPreviewing) Icons.Default.Stop else Icons.Default.MusicNote,
+                                contentDescription = if (isPreviewing) "Stop preview" else "Use ${sTrack.title}",
+                                tint = if (isSelected || isPreviewing) ChampagneGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    sTrack.title.take(24),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium)
+                                )
+                                Text(
+                                    if (isPreviewing) "Playing…" else "@${sTrack.creatorUsername.ifBlank { "creator" }}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isPreviewing) ChampagneGold else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }

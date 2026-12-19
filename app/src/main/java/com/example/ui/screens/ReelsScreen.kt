@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -108,15 +109,26 @@ fun ReelsScreen(
     myProfile: UserProfile,
     onOpenCamera: () -> Unit,
     onOpenGallery: () -> Unit = onOpenCamera,
+    onUseMusic: (String, String) -> Unit = { _, _ -> onOpenCamera() },
     onOpenUserProfile: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val scope = rememberCoroutineScope()
     val reelsState by vm.reels.collectAsStateWithLifecycle()
+    val likedReelIds by vm.likedReelIds.collectAsStateWithLifecycle()
+    val savedReelIds by vm.savedReelIds.collectAsStateWithLifecycle()
     val activeCampaigns by vm.activeCampaigns.collectAsStateWithLifecycle()
     val appSettings by vm.appSettings.collectAsStateWithLifecycle()
     val followingEdges by vm.followingEdges.collectAsStateWithLifecycle()
     val activeUsers by vm.activeUsers.collectAsStateWithLifecycle()
+
+    // Keep phone screen awake while watching Reels
+    DisposableEffect(view) {
+        val previous = view.keepScreenOn
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = previous }
+    }
 
     var commentsForReel by remember { mutableStateOf<ReelItem?>(null) }
     var reportForReel by remember { mutableStateOf<ReelItem?>(null) }
@@ -212,8 +224,8 @@ fun ReelsScreen(
                 var speedIndex by remember(reel.id) { mutableIntStateOf(1) }
                 val speeds = listOf("0.5x", "1.0x", "1.5x", "2.0x")
                 val speedFloat = speeds[speedIndex].removeSuffix("x").toFloatOrNull() ?: 1.0f
-                var bookmarked by remember(reel.id) { mutableStateOf(false) }
-                var liked by remember(reel.id) { mutableStateOf(false) }
+                val bookmarked = reel.id in savedReelIds
+                val liked = reel.id in likedReelIds
                 var paused by remember(reel.id) { mutableStateOf(false) }
                 var uniqueViewLogged by remember(campaign?.id) { mutableStateOf(false) }
                 var resolvedVideoSource by remember(reel.id, reel.videoUrl, reel.localVideoPath, reel.mediaChunkCount) {
@@ -247,15 +259,23 @@ fun ReelsScreen(
                     }
                 }
 
-                // Play selected Friend Social built-in music softly when Reel is active
+                // Play selected built-in or reused Reel community sound when Reel is active
                 val reelMusicPlayer = remember(reel.id) { BuiltInMusicPlayer(context) }
+                val hasSourceAudio = reel.musicSourceReelId.isNotBlank() && reel.musicSourceReelId != reel.id
                 val hasBuiltInMusic = reel.musicTrack.isNotBlank() &&
                     reel.musicTrack != BuiltInMusicLibrary.ORIGINAL_SOUND &&
                     BuiltInMusicLibrary.findById(reel.musicTrack) != null
 
-                LaunchedEffect(isCurrentPage, paused, globalMuted, reel.musicTrack) {
-                    if (isCurrentPage && !paused && hasBuiltInMusic) {
-                        reelMusicPlayer.playTrack(reel.musicTrack, volume = 0.50f, muted = globalMuted)
+                LaunchedEffect(isCurrentPage, paused, globalMuted, reel.musicTrack, reel.musicSourceReelId) {
+                    if (isCurrentPage && !paused && (hasSourceAudio || hasBuiltInMusic)) {
+                        if (hasSourceAudio) {
+                            val file = vm.socialRepo.downloadReelVideoById(context, reel.musicSourceReelId)
+                            if (file != null) {
+                                reelMusicPlayer.playFile(file, "reel:${reel.musicSourceReelId}", volume = 0.55f, muted = globalMuted)
+                            }
+                        } else {
+                            reelMusicPlayer.playTrack(reel.musicTrack, volume = 0.50f, muted = globalMuted)
+                        }
                     } else {
                         reelMusicPlayer.setMuted(true)
                     }
@@ -315,7 +335,7 @@ fun ReelsScreen(
                         VideoPlayerSurface(
                             source = src,
                             playing = !paused && isCurrentPage,
-                            muted = globalMuted,
+                            muted = globalMuted || hasSourceAudio,
                             speed = speedFloat,
                             trimStartSec = reel.trimStartSec,
                             trimEndSec = reel.trimEndSec,
@@ -416,8 +436,10 @@ fun ReelsScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         IconButton(onClick = {
-                            liked = !liked
-                            scope.launch { vm.socialRepo.toggleReelLike(reel, myProfile) }
+                            scope.launch {
+                                vm.socialRepo.toggleReelLike(reel, myProfile)
+                                    .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to like Reel") }
+                            }
                         }) {
                             Icon(
                                 if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
@@ -434,12 +456,15 @@ fun ReelsScreen(
                         Text("${reel.commentsCount}", color = Color.White, style = MaterialTheme.typography.labelMedium)
 
                         IconButton(onClick = {
-                            bookmarked = !bookmarked
-                            scope.launch { vm.socialRepo.incrementReelMetric(reel.id, "bookmarksCount") }
+                            scope.launch {
+                                vm.socialRepo.toggleReelBookmark(reel)
+                                    .onSuccess { saved -> vm.emitMessage(if (saved) "Saved to Profile" else "Removed from Saved") }
+                                    .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to save Reel") }
+                            }
                         }) {
                             Icon(
                                 if (bookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                contentDescription = "Bookmark Reel",
+                                contentDescription = "Save Reel",
                                 tint = if (bookmarked) ChampagneGold else Color.White,
                                 modifier = Modifier.size(28.dp)
                             )
@@ -533,15 +558,52 @@ fun ReelsScreen(
                         if (reel.hashtags.isNotBlank()) {
                             Text(reel.hashtags, style = MaterialTheme.typography.bodyMedium, color = ChampagneGold)
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                "${reel.musicTrack.ifBlank { "Original Sound" }} • ${reel.filterName}" +
-                                    if (src.isNullOrBlank()) " • No video file" else "",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White.copy(alpha = 0.85f)
-                            )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f, fill = false)
+                            ) {
+                                Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    "${reel.musicTrack.ifBlank { "Original Sound" }} • ${reel.filterName}" +
+                                        if (src.isNullOrBlank()) " • No video file" else "",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    maxLines = 1
+                                )
+                            }
+                            Surface(
+                                color = ChampagneGold.copy(alpha = 0.22f),
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.8f)),
+                                modifier = Modifier
+                                    .clickable {
+                                        val sourceId = when {
+                                            reel.musicSourceReelId.isNotBlank() -> reel.musicSourceReelId
+                                            reel.mediaChunkCount > 0L -> reel.id
+                                            else -> ""
+                                        }
+                                        val label = if (reel.musicTrack.isBlank() || reel.musicTrack == BuiltInMusicLibrary.ORIGINAL_SOUND) {
+                                            "@${reel.authorUsername}'s Sound"
+                                        } else {
+                                            reel.musicTrack
+                                        }
+                                        reelMusicPlayer.stop()
+                                        onUseMusic(label, sourceId)
+                                    }
+                                    .testTag("use_reel_music_button")
+                            ) {
+                                Text(
+                                    "Use Music",
+                                    color = ChampagneGold,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                         if (campaign != null) {
                             Text(

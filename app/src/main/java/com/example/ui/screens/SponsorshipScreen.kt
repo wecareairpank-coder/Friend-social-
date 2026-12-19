@@ -85,6 +85,7 @@ fun SponsorshipScreen(
     val packages by vm.packages.collectAsStateWithLifecycle()
     val myCampaigns by vm.myCampaigns.collectAsStateWithLifecycle()
     val myPayments by vm.myPayments.collectAsStateWithLifecycle()
+    val appSettings by vm.appSettings.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     val myReels = (reelsState as? UiState.Success)?.data?.filter { it.authorId == myProfile.userId }.orEmpty()
@@ -378,10 +379,23 @@ fun SponsorshipScreen(
             title = { Text("Order Created — Pending Verification") },
             text = {
                 Text(
-                    "Campaign $lastOrderCampaignId has been securely created as pending_payment with a ₹ INR payment intent.\n\n" +
-                        "For security, Friend Social never activates campaigns or marks payments paid from the client device. " +
-                        "Deploy the included backend/razorpay_server_reference.js endpoint with your RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, and RAZORPAY_WEBHOOK_SECRET " +
-                        "to process live UPI/Card/NetBanking/Wallet payments and auto-activate campaigns upon HMAC verification."
+                    buildString {
+                        append("Campaign $lastOrderCampaignId created as pending_payment.\n\n")
+                        if (appSettings.upiEnabled && appSettings.upiId.isNotBlank()) {
+                            append("UPI ID: ${appSettings.upiId}\n")
+                            append("Payee: ${appSettings.upiPayeeName.ifBlank { "Friend Social" }}\n\n")
+                        }
+                        if (appSettings.razorpayEnabled && appSettings.razorpayKeyId.isNotBlank()) {
+                            append("Razorpay Key ID: ${appSettings.razorpayKeyId}\n\n")
+                        }
+                        if (appSettings.bankDetails.isNotBlank()) {
+                            append("Bank Details:\n${appSettings.bankDetails}\n\n")
+                        }
+                        if (appSettings.paymentInstructions.isNotBlank()) {
+                            append("${appSettings.paymentInstructions}\n\n")
+                        }
+                        append("For security, campaigns activate only after server/admin payment verification.")
+                    }
                 )
             },
             confirmButton = {
