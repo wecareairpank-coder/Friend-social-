@@ -1,0 +1,1013 @@
+package com.example.data
+
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class FriendSocialRepository(private val db: FirebaseFirestore) {
+
+    private val auth get() = Firebase.auth
+
+    private fun requireUserId(): String =
+        auth.currentUser?.uid
+            ?: throw IllegalStateException("Please sign in with Google to continue.")
+
+    private fun estimate() = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+
+    private fun normalizeUsername(raw: String): String =
+        raw.trim().lowercase().replace(Regex("[^a-z0-9_]"), "")
+
+    // --- Profile & Unique Username ---
+    fun observeMyProfile(userId: String): Flow<UserProfile?> =
+        db.collection("users").document(userId).snapshots()
+            .map { snap -> if (snap.exists()) snap.toObject(UserProfile::class.java, estimate()) else null }
+
+    fun observeMyPrivateInfo(userId: String): Flow<UserPrivateInfo?> =
+        db.collection("users").document(userId).collection("private").document("info").snapshots()
+            .map { snap -> if (snap.exists()) snap.toObject(UserPrivateInfo::class.java, estimate()) else null }
+
+    fun observeActiveUsers(): Flow<List<UserProfile>> =
+        db.collection("users")
+            .whereEqualTo("accountStatus", "active")
+            .snapshots()
+            .map { it.toObjects(UserProfile::class.java, estimate()) }
+
+    suspend fun checkUsernameAvailable(rawUsername: String): Result<Boolean> {
+        val clean = normalizeUsername(rawUsername)
+        if (clean.length !in 3..24) {
+            return Result.success(false)
+        }
+        return try {
+            requireUserId()
+            val snap = db.collection("usernames").document(clean).get().await()
+            val uid = auth.currentUser?.uid
+            Result.success(!snap.exists() || snap.getString("userId") == uid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, "usernames/$clean")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createProfileWithUniqueUsername(
+        rawUsername: String,
+        firstName: String,
+        lastName: String,
+        dateOfBirth: String,
+        bio: String,
+        privacy: String
+    ): Result<Unit> {
+        val clean = normalizeUsername(rawUsername)
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val email = auth.currentUser?.email ?: ""
+        return try {
+            require(clean.length in 3..24) { "Username must be 3-24 letters, numbers, or underscores." }
+            require(firstName.trim().isNotEmpty()) { "First name is required." }
+
+            val usernameRef = db.collection("usernames").document(clean)
+            val userRef = db.collection("users").document(uid)
+            val privateRef = userRef.collection("private").document("info")
+
+            db.runTransaction { tx ->
+                val claimSnap = tx.get(usernameRef)
+                if (claimSnap.exists() && claimSnap.getString("userId") != uid) {
+                    throw IllegalStateException("Username @$clean is already taken.")
+                }
+                if (!claimSnap.exists()) {
+                    tx.set(
+                        usernameRef,
+                        mapOf(
+                            "userId" to uid,
+                            "username" to clean,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                tx.set(
+                    userRef,
+                    mapOf(
+                        "userId" to uid,
+                        "username" to clean,
+                        "firstName" to firstName.trim().take(40),
+                        "lastName" to lastName.trim().take(40),
+                        "bio" to bio.trim().take(280),
+                        "avatarUrl" to (auth.currentUser?.photoUrl?.toString() ?: "").take(500),
+                        "coverUrl" to "",
+                        "accountPrivacy" to if (privacy == "private") "private" else "public",
+                        "accountStatus" to "active",
+                        "followersCount" to 0L,
+                        "followingCount" to 0L,
+                        "reelsCount" to 0L,
+                        "verified" to false,
+                        "online" to true,
+                        "lastSeenAt" to FieldValue.serverTimestamp(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.set(
+                    privateRef,
+                    mapOf(
+                        "userId" to uid,
+                        "email" to email.take(160),
+                        "dateOfBirth" to dateOfBirth.trim().take(20),
+                        "twoStepEnabled" to false,
+                        "notificationsEnabled" to true,
+                        "soundEnabled" to true,
+                        "privateMessagesFrom" to "everyone",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "users/$uid")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateProfile(
+        currentProfile: UserProfile,
+        newUsernameRaw: String,
+        firstName: String,
+        lastName: String,
+        bio: String,
+        privacy: String
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val newUsername = normalizeUsername(newUsernameRaw)
+        return try {
+            require(newUsername.length in 3..24) { "Username must be 3-24 characters (a-z, 0-9, _)." }
+            require(firstName.trim().isNotEmpty()) { "First name is required." }
+
+            val userRef = db.collection("users").document(uid)
+            if (newUsername != currentProfile.username) {
+                val newRef = db.collection("usernames").document(newUsername)
+                val oldRef = db.collection("usernames").document(currentProfile.username)
+                db.runTransaction { tx ->
+                    val existing = tx.get(newRef)
+                    if (existing.exists() && existing.getString("userId") != uid) {
+                        throw IllegalStateException("Username @$newUsername is already taken.")
+                    }
+                    tx.set(
+                        newRef,
+                        mapOf(
+                            "userId" to uid,
+                            "username" to newUsername,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    if (currentProfile.username.isNotBlank()) tx.delete(oldRef)
+                    tx.update(
+                        userRef,
+                        mapOf(
+                            "username" to newUsername,
+                            "firstName" to firstName.trim().take(40),
+                            "lastName" to lastName.trim().take(40),
+                            "bio" to bio.trim().take(280),
+                            "accountPrivacy" to if (privacy == "private") "private" else "public",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }.await()
+            } else {
+                userRef.update(
+                    mapOf(
+                        "firstName" to firstName.trim().take(40),
+                        "lastName" to lastName.trim().take(40),
+                        "bio" to bio.trim().take(280),
+                        "accountPrivacy" to if (privacy == "private") "private" else "public",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$uid")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePrivateSettings(
+        twoStep: Boolean,
+        notificationsEnabled: Boolean,
+        soundEnabled: Boolean,
+        privateMessagesFrom: String
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val ref = db.collection("users").document(uid).collection("private").document("info")
+        return try {
+            ref.set(
+                mapOf(
+                    "userId" to uid,
+                    "email" to (auth.currentUser?.email ?: ""),
+                    "twoStepEnabled" to twoStep,
+                    "notificationsEnabled" to notificationsEnabled,
+                    "soundEnabled" to soundEnabled,
+                    "privateMessagesFrom" to privateMessagesFrom,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deactivateAccount(): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        return try {
+            db.collection("users").document(uid).update(
+                mapOf("accountStatus" to "deactivated", "online" to false, "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$uid")
+            Result.failure(e)
+        }
+    }
+
+    // --- Follow Graph & Blocking ---
+    fun observeMyFollowing(userId: String): Flow<List<FollowEdge>> =
+        db.collection("follows")
+            .whereEqualTo("followerId", userId)
+            .snapshots()
+            .map { it.toObjects(FollowEdge::class.java, estimate()) }
+
+    fun observeMyFollowers(userId: String): Flow<List<FollowEdge>> =
+        db.collection("follows")
+            .whereEqualTo("targetId", userId)
+            .snapshots()
+            .map { it.toObjects(FollowEdge::class.java, estimate()) }
+
+    suspend fun followOrRequestUser(target: UserProfile, myProfile: UserProfile): Result<String> {
+        val uid = requireUserId()
+        if (uid == target.userId) return Result.failure(IllegalArgumentException("Cannot follow yourself."))
+        val edgeId = "${uid}_${target.userId}"
+        val status = if (target.accountPrivacy == "private") "requested" else "active"
+        return try {
+            val batch = db.batch()
+            batch.set(
+                db.collection("follows").document(edgeId),
+                mapOf(
+                    "followerId" to uid,
+                    "targetId" to target.userId,
+                    "status" to status,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            if (status == "active") {
+                batch.update(
+                    db.collection("users").document(uid),
+                    mapOf("followingCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp())
+                )
+                batch.update(
+                    db.collection("users").document(target.userId),
+                    mapOf("followersCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp())
+                )
+            }
+            val notifRef = db.collection("users").document(target.userId).collection("notifications").document()
+            batch.set(
+                notifRef,
+                mapOf(
+                    "actorId" to uid,
+                    "actorName" to myProfile.fullName,
+                    "kind" to if (status == "requested") "follow_request" else "follow",
+                    "title" to if (status == "requested") "Follow Request" else "New Follower",
+                    "body" to if (status == "requested") "@${myProfile.username} requested to follow you" else "@${myProfile.username} started following you",
+                    "read" to false,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(status)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "follows/$edgeId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unfollowUser(targetId: String, wasActive: Boolean): Result<Unit> {
+        val uid = requireUserId()
+        val edgeId = "${uid}_${targetId}"
+        return try {
+            val batch = db.batch()
+            batch.delete(db.collection("follows").document(edgeId))
+            if (wasActive) {
+                batch.update(
+                    db.collection("users").document(uid),
+                    mapOf("followingCount" to FieldValue.increment(-1L), "updatedAt" to FieldValue.serverTimestamp())
+                )
+                batch.update(
+                    db.collection("users").document(targetId),
+                    mapOf("followersCount" to FieldValue.increment(-1L), "updatedAt" to FieldValue.serverTimestamp())
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "follows/$edgeId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acceptFollowRequest(edge: FollowEdge): Result<Unit> {
+        val uid = requireUserId()
+        return try {
+            val batch = db.batch()
+            batch.update(
+                db.collection("follows").document(edge.id),
+                mapOf("status" to "active", "updatedAt" to FieldValue.serverTimestamp())
+            )
+            batch.update(
+                db.collection("users").document(uid),
+                mapOf("followersCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp())
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "follows/${edge.id}")
+            Result.failure(e)
+        }
+    }
+
+    fun observeBlockedIds(userId: String): Flow<Set<String>> =
+        db.collection("users").document(userId).collection("blocked").snapshots()
+            .map { snap -> snap.documents.map { it.id }.toSet() }
+
+    suspend fun blockUser(blockedUserId: String): Result<Unit> {
+        val uid = requireUserId()
+        return try {
+            db.collection("users").document(uid).collection("blocked").document(blockedUserId).set(
+                mapOf("blockedUserId" to blockedUserId, "createdAt" to FieldValue.serverTimestamp())
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "users/$uid/blocked/$blockedUserId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unblockUser(blockedUserId: String): Result<Unit> {
+        val uid = requireUserId()
+        return try {
+            db.collection("users").document(uid).collection("blocked").document(blockedUserId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "users/$uid/blocked/$blockedUserId")
+            Result.failure(e)
+        }
+    }
+
+    // --- Posts ---
+    fun observePosts(): Flow<List<PostItem>> =
+        db.collection("posts")
+            .whereEqualTo("status", "active")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(PostItem::class.java, estimate())
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+
+    suspend fun createPost(author: UserProfile, caption: String, accentIndex: Long): Result<Unit> {
+        val uid = requireUserId()
+        return try {
+            require(caption.trim().isNotEmpty()) { "Write something before sharing." }
+            val ref = db.collection("posts").document()
+            ref.set(
+                mapOf(
+                    "authorId" to uid,
+                    "authorUsername" to author.username,
+                    "authorName" to author.fullName,
+                    "caption" to caption.trim().take(1000),
+                    "mediaUrl" to "",
+                    "accentIndex" to accentIndex.coerceIn(0L, 10L),
+                    "likesCount" to 0L,
+                    "commentsCount" to 0L,
+                    "status" to "active",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "posts")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun likePost(post: PostItem, myProfile: UserProfile): Result<Unit> {
+        val uid = requireUserId()
+        return try {
+            db.collection("posts").document(post.id).update(
+                mapOf("likesCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            if (post.authorId != uid) {
+                sendNotification(post.authorId, myProfile, "like", "Post Liked", "@${myProfile.username} liked your post")
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "posts/${post.id}")
+            Result.failure(e)
+        }
+    }
+
+    // --- Reels ---
+    fun observeReels(): Flow<List<ReelItem>> =
+        db.collection("reels")
+            .whereEqualTo("status", "active")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(ReelItem::class.java, estimate())
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+
+    suspend fun createReel(
+        author: UserProfile,
+        caption: String,
+        hashtags: String,
+        musicTrack: String,
+        filterName: String,
+        overlayText: String,
+        speedLabel: String,
+        durationSec: Long,
+        accentIndex: Long
+    ): Result<String> {
+        val uid = requireUserId()
+        return try {
+            require(caption.trim().isNotEmpty()) { "Add a caption before publishing your Reel." }
+            val ref = db.collection("reels").document()
+            val batch = db.batch()
+            batch.set(
+                ref,
+                mapOf(
+                    "authorId" to uid,
+                    "authorUsername" to author.username,
+                    "authorName" to author.fullName,
+                    "caption" to caption.trim().take(500),
+                    "hashtags" to hashtags.trim().take(200),
+                    "musicTrack" to musicTrack.trim().take(120),
+                    "filterName" to filterName.take(40),
+                    "videoUrl" to "",
+                    "overlayText" to overlayText.trim().take(120),
+                    "speedLabel" to speedLabel.take(16),
+                    "durationSec" to durationSec.coerceIn(1L, 180L),
+                    "accentIndex" to accentIndex.coerceIn(0L, 10L),
+                    "likesCount" to 0L,
+                    "commentsCount" to 0L,
+                    "bookmarksCount" to 0L,
+                    "sharesCount" to 0L,
+                    "viewsCount" to 0L,
+                    "status" to "active",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                db.collection("users").document(uid),
+                mapOf("reelsCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp())
+            )
+            batch.commit().await()
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "reels")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleReelLike(reel: ReelItem, myProfile: UserProfile): Result<Boolean> {
+        val uid = requireUserId()
+        val likeRef = db.collection("reels").document(reel.id).collection("likes").document(uid)
+        val reelRef = db.collection("reels").document(reel.id)
+        return try {
+            val likedNow = db.runTransaction { tx ->
+                val exists = tx.get(likeRef).exists()
+                if (exists) {
+                    tx.delete(likeRef)
+                    tx.update(reelRef, mapOf("likesCount" to FieldValue.increment(-1L), "updatedAt" to FieldValue.serverTimestamp()))
+                    false
+                } else {
+                    tx.set(likeRef, mapOf("userId" to uid, "createdAt" to FieldValue.serverTimestamp()))
+                    tx.update(reelRef, mapOf("likesCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp()))
+                    true
+                }
+            }.await()
+            if (likedNow && reel.authorId != uid) {
+                sendNotification(reel.authorId, myProfile, "reel_like", "Reel Liked", "@${myProfile.username} liked your Reel")
+            }
+            Result.success(likedNow)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "reels/${reel.id}/likes/$uid")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun incrementReelMetric(reelId: String, field: String): Result<Unit> {
+        if (field !in setOf("bookmarksCount", "sharesCount", "viewsCount")) return Result.success(Unit)
+        return try {
+            requireUserId()
+            db.collection("reels").document(reelId).update(
+                mapOf(field to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "reels/$reelId")
+            Result.failure(e)
+        }
+    }
+
+    fun observeReelComments(reelId: String): Flow<List<ReelComment>> =
+        db.collection("reels").document(reelId).collection("comments").snapshots()
+            .map { snap ->
+                snap.toObjects(ReelComment::class.java, estimate())
+                    .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+            }
+
+    suspend fun addReelComment(reel: ReelItem, author: UserProfile, body: String, replyToAuthor: String = ""): Result<Unit> {
+        val uid = requireUserId()
+        return try {
+            require(body.trim().isNotEmpty()) { "Comment cannot be empty." }
+            val batch = db.batch()
+            val commentRef = db.collection("reels").document(reel.id).collection("comments").document()
+            batch.set(
+                commentRef,
+                mapOf(
+                    "authorId" to uid,
+                    "authorUsername" to author.username,
+                    "body" to body.trim().take(500),
+                    "replyToAuthor" to replyToAuthor.take(40),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                db.collection("reels").document(reel.id),
+                mapOf("commentsCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp())
+            )
+            batch.commit().await()
+            if (reel.authorId != uid) {
+                sendNotification(reel.authorId, author, "comment", "New Comment", "@${author.username}: ${body.trim().take(60)}")
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "reels/${reel.id}/comments")
+            Result.failure(e)
+        }
+    }
+
+    // --- Status / Stories (24h expiring) ---
+    fun observeActiveStatuses(): Flow<List<StatusStory>> =
+        db.collection("statuses")
+            .whereEqualTo("status", "active")
+            .snapshots()
+            .map { snap ->
+                val nowMs = System.currentTimeMillis()
+                snap.toObjects(StatusStory::class.java, estimate())
+                    .filter { it.expiresAtMs > nowMs }
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+
+    suspend fun createStatus(author: UserProfile, kind: String, text: String, accentIndex: Long, privacy: String): Result<Unit> {
+        val uid = requireUserId()
+        return try {
+            val expires = System.currentTimeMillis() + 86_400_000L
+            db.collection("statuses").document().set(
+                mapOf(
+                    "authorId" to uid,
+                    "authorUsername" to author.username,
+                    "authorName" to author.fullName,
+                    "kind" to if (kind in setOf("text", "photo", "video")) kind else "text",
+                    "contentText" to text.trim().take(300),
+                    "accentIndex" to accentIndex.coerceIn(0L, 10L),
+                    "privacy" to privacy,
+                    "viewsCount" to 0L,
+                    "status" to "active",
+                    "expiresAtMs" to expires,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "statuses")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordStatusView(statusId: String, viewerUsername: String): Result<Unit> {
+        val uid = requireUserId()
+        val viewerRef = db.collection("statuses").document(statusId).collection("viewers").document(uid)
+        return try {
+            val snap = viewerRef.get().await()
+            if (!snap.exists()) {
+                val batch = db.batch()
+                batch.set(
+                    viewerRef,
+                    mapOf(
+                        "viewerId" to uid,
+                        "viewerUsername" to viewerUsername.take(40),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.update(
+                    db.collection("statuses").document(statusId),
+                    mapOf("viewsCount" to FieldValue.increment(1L))
+                )
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "statuses/$statusId/viewers/$uid")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteStatus(statusId: String): Result<Unit> {
+        return try {
+            requireUserId()
+            db.collection("statuses").document(statusId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "statuses/$statusId")
+            Result.failure(e)
+        }
+    }
+
+    // --- Real-time Messaging ---
+    fun observeMyChats(userId: String): Flow<List<ChatThread>> =
+        db.collection("chats")
+            .whereArrayContains("memberUids", userId)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(ChatThread::class.java, estimate())
+                    .sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+            }
+
+    fun observeMessages(chatId: String, userId: String): Flow<List<ChatMessage>> =
+        db.collection("chats").document(chatId).collection("messages")
+            .whereArrayContains("memberUids", userId)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(ChatMessage::class.java, estimate())
+                    .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+            }
+
+    suspend fun openOrCreateChat(me: UserProfile, other: UserProfile): Result<String> {
+        val uid = requireUserId()
+        val sorted = listOf(uid, other.userId).sorted()
+        val chatId = "${sorted[0]}_${sorted[1]}"
+        return try {
+            val ref = db.collection("chats").document(chatId)
+            val snap = ref.get().await()
+            if (!snap.exists()) {
+                ref.set(
+                    mapOf(
+                        "memberUids" to sorted,
+                        "memberNames" to mapOf(uid to me.fullName, other.userId to other.fullName),
+                        "memberUsernames" to mapOf(uid to me.username, other.userId to other.username),
+                        "lastMessage" to "Started a conversation",
+                        "lastSenderId" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(chatId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "chats/$chatId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendMessage(
+        chat: ChatThread,
+        me: UserProfile,
+        body: String,
+        kind: String = "text",
+        replyPreview: String = "",
+        forwarded: Boolean = false
+    ): Result<Unit> {
+        val uid = requireUserId()
+        return try {
+            val trimmed = body.trim()
+            require(trimmed.isNotEmpty()) { "Message cannot be empty." }
+            val msgRef = db.collection("chats").document(chat.id).collection("messages").document()
+            val batch = db.batch()
+            batch.set(
+                msgRef,
+                mapOf(
+                    "chatId" to chat.id,
+                    "memberUids" to chat.memberUids,
+                    "senderId" to uid,
+                    "kind" to kind,
+                    "body" to trimmed.take(1500),
+                    "replyPreview" to replyPreview.take(200),
+                    "forwarded" to forwarded,
+                    "seen" to false,
+                    "deleted" to false,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                db.collection("chats").document(chat.id),
+                mapOf(
+                    "lastMessage" to trimmed.take(120),
+                    "lastSenderId" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            val recipientId = chat.memberUids.firstOrNull { it != uid }
+            if (recipientId != null) {
+                sendNotification(recipientId, me, "message", "New Message", "${me.fullName}: ${trimmed.take(70)}")
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "chats/${chat.id}/messages")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteMessage(chatId: String, messageId: String): Result<Unit> {
+        return try {
+            requireUserId()
+            db.collection("chats").document(chatId).collection("messages").document(messageId).update(
+                mapOf("deleted" to true, "body" to "This message was deleted")
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "chats/$chatId/messages/$messageId")
+            Result.failure(e)
+        }
+    }
+
+    // --- Voice & Video Call Signaling ---
+    fun observeMyCalls(userId: String): Flow<List<CallSession>> =
+        db.collection("calls")
+            .whereArrayContains("memberUids", userId)
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(CallSession::class.java, estimate())
+                    .sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+            }
+
+    suspend fun startCall(me: UserProfile, target: UserProfile, callType: String): Result<String> {
+        val uid = requireUserId()
+        return try {
+            val ref = db.collection("calls").document()
+            ref.set(
+                mapOf(
+                    "callerId" to uid,
+                    "callerName" to me.fullName,
+                    "calleeId" to target.userId,
+                    "calleeName" to target.fullName,
+                    "memberUids" to listOf(uid, target.userId),
+                    "callType" to if (callType == "video") "video" else "voice",
+                    "status" to "ringing",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            sendNotification(
+                target.userId,
+                me,
+                "call",
+                if (callType == "video") "Incoming Video Call" else "Incoming Voice Call",
+                "${me.fullName} is calling you"
+            )
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "calls")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateCallStatus(callId: String, status: String): Result<Unit> {
+        return try {
+            requireUserId()
+            db.collection("calls").document(callId).update(
+                mapOf("status" to status, "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "calls/$callId")
+            Result.failure(e)
+        }
+    }
+
+    // --- Live Streaming ---
+    fun observeLiveStreams(): Flow<List<LiveStream>> =
+        db.collection("live_streams")
+            .whereEqualTo("status", "live")
+            .snapshots()
+            .map { snap ->
+                snap.toObjects(LiveStream::class.java, estimate())
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+
+    suspend fun startLiveStream(host: UserProfile, title: String, category: String): Result<String> {
+        val uid = requireUserId()
+        return try {
+            val ref = db.collection("live_streams").document()
+            ref.set(
+                mapOf(
+                    "hostId" to uid,
+                    "hostUsername" to host.username,
+                    "hostName" to host.fullName,
+                    "title" to title.trim().ifBlank { "${host.firstName} Live" }.take(120),
+                    "category" to category.take(40),
+                    "quality" to "SD Adaptive",
+                    "status" to "live",
+                    "viewerCount" to 1L,
+                    "reactionsCount" to 0L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(ref.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "live_streams")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun endLiveStream(streamId: String): Result<Unit> {
+        return try {
+            requireUserId()
+            db.collection("live_streams").document(streamId).update(
+                mapOf("status" to "ended", "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "live_streams/$streamId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reactToLiveStream(streamId: String): Result<Unit> {
+        return try {
+            requireUserId()
+            db.collection("live_streams").document(streamId).update(
+                mapOf("reactionsCount" to FieldValue.increment(1L), "updatedAt" to FieldValue.serverTimestamp())
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "live_streams/$streamId")
+            Result.failure(e)
+        }
+    }
+
+    fun observeLiveComments(streamId: String): Flow<List<LiveComment>> =
+        db.collection("live_streams").document(streamId).collection("comments").snapshots()
+            .map { snap ->
+                snap.toObjects(LiveComment::class.java, estimate())
+                    .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+            }
+
+    suspend fun sendLiveComment(streamId: String, author: UserProfile, body: String): Result<Unit> {
+        val uid = requireUserId()
+        return try {
+            db.collection("live_streams").document(streamId).collection("comments").document().set(
+                mapOf(
+                    "authorId" to uid,
+                    "authorUsername" to author.username,
+                    "body" to body.trim().take(300),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "live_streams/$streamId/comments")
+            Result.failure(e)
+        }
+    }
+
+    // --- Notifications ---
+    fun observeNotifications(userId: String): Flow<List<NotificationItem>> =
+        db.collection("users").document(userId).collection("notifications").snapshots()
+            .map { snap ->
+                snap.toObjects(NotificationItem::class.java, estimate())
+                    .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+            }
+
+    suspend fun markNotificationRead(userId: String, notifId: String): Result<Unit> {
+        return try {
+            requireUserId()
+            db.collection("users").document(userId).collection("notifications").document(notifId)
+                .update(mapOf("read" to true)).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$userId/notifications/$notifId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearNotifications(userId: String, items: List<NotificationItem>): Result<Unit> {
+        return try {
+            requireUserId()
+            val batch = db.batch()
+            items.take(40).forEach {
+                batch.delete(db.collection("users").document(userId).collection("notifications").document(it.id))
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "users/$userId/notifications")
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun sendNotification(
+        targetUserId: String,
+        actor: UserProfile,
+        kind: String,
+        title: String,
+        body: String
+    ) {
+        try {
+            db.collection("users").document(targetUserId).collection("notifications").document().set(
+                mapOf(
+                    "actorId" to actor.userId,
+                    "actorName" to actor.fullName,
+                    "kind" to kind,
+                    "title" to title.take(100),
+                    "body" to body.take(300),
+                    "read" to false,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (_: Exception) {
+            // Best-effort notification delivery
+        }
+    }
+}

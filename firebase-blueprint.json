@@ -1,0 +1,331 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public non-PII profile document for a registered Friend Social user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "firstName": { "type": "string" },
+        "lastName": { "type": "string" },
+        "bio": { "type": "string" },
+        "avatarUrl": { "type": "string" },
+        "coverUrl": { "type": "string" },
+        "accountPrivacy": { "type": "string", "enum": ["public", "private"] },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended", "banned", "deactivated"] },
+        "followersCount": { "type": "integer" },
+        "followingCount": { "type": "integer" },
+        "reelsCount": { "type": "integer" },
+        "verified": { "type": "boolean" },
+        "online": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time", "description": "Use FieldValue.serverTimestamp()" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Use FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Use FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "username", "firstName", "lastName", "accountPrivacy", "accountStatus", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Owner-only private PII and security settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "dateOfBirth": { "type": "string" },
+        "twoStepEnabled": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "soundEnabled": { "type": "boolean" },
+        "privateMessagesFrom": { "type": "string", "enum": ["everyone", "followers", "none"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "email", "createdAt", "updatedAt"]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Atomic unique handle reservation keyed by lowercase username.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "createdAt"]
+    },
+    "FollowEdge": {
+      "title": "FollowEdge",
+      "description": "Follow or pending follow request relationship.",
+      "type": "object",
+      "properties": {
+        "followerId": { "type": "string" },
+        "targetId": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "requested"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerId", "targetId", "status", "createdAt", "updatedAt"]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "Social home feed post.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorName": { "type": "string" },
+        "caption": { "type": "string" },
+        "mediaUrl": { "type": "string" },
+        "likesCount": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "removed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorUsername", "caption", "status", "createdAt", "updatedAt"]
+    },
+    "Reel": {
+      "title": "Reel",
+      "description": "Short vertical video reel with creative metadata.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorName": { "type": "string" },
+        "caption": { "type": "string" },
+        "hashtags": { "type": "string" },
+        "musicTrack": { "type": "string" },
+        "filterName": { "type": "string" },
+        "videoUrl": { "type": "string" },
+        "overlayText": { "type": "string" },
+        "speedLabel": { "type": "string" },
+        "durationSec": { "type": "integer" },
+        "accentIndex": { "type": "integer" },
+        "likesCount": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "bookmarksCount": { "type": "integer" },
+        "sharesCount": { "type": "integer" },
+        "viewsCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "removed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorUsername", "caption", "status", "createdAt", "updatedAt"]
+    },
+    "StatusStory": {
+      "title": "StatusStory",
+      "description": "24-hour expiring status story.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorName": { "type": "string" },
+        "kind": { "type": "string", "enum": ["text", "photo", "video"] },
+        "contentText": { "type": "string" },
+        "accentIndex": { "type": "integer" },
+        "privacy": { "type": "string", "enum": ["public", "followers"] },
+        "viewsCount": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "deleted"] },
+        "expiresAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorUsername", "kind", "status", "expiresAtMs", "createdAt"]
+    },
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "1-to-1 real-time conversation metadata.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "memberNames": { "type": "object" },
+        "memberUsernames": { "type": "object" },
+        "lastMessage": { "type": "string" },
+        "lastSenderId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "lastMessage", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Real-time message inside a chat thread with denormalized memberUids.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "senderId": { "type": "string" },
+        "kind": { "type": "string", "enum": ["text", "voice", "photo", "video", "document", "emoji"] },
+        "body": { "type": "string" },
+        "replyPreview": { "type": "string" },
+        "forwarded": { "type": "boolean" },
+        "seen": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "memberUids", "senderId", "kind", "body", "createdAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "WebRTC signaling session for voice/video calls.",
+      "type": "object",
+      "properties": {
+        "callerId": { "type": "string" },
+        "callerName": { "type": "string" },
+        "calleeId": { "type": "string" },
+        "calleeName": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "callType": { "type": "string", "enum": ["voice", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "accepted", "rejected", "ended", "missed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["callerId", "calleeId", "memberUids", "callType", "status", "createdAt", "updatedAt"]
+    },
+    "LiveStream": {
+      "title": "LiveStream",
+      "description": "Live broadcast room metadata.",
+      "type": "object",
+      "properties": {
+        "hostId": { "type": "string" },
+        "hostUsername": { "type": "string" },
+        "hostName": { "type": "string" },
+        "title": { "type": "string" },
+        "category": { "type": "string" },
+        "status": { "type": "string", "enum": ["live", "ended"] },
+        "viewerCount": { "type": "integer" },
+        "reactionsCount": { "type": "integer" },
+        "quality": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostId", "hostUsername", "title", "status", "createdAt", "updatedAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "Per-user real-time notification item.",
+      "type": "object",
+      "properties": {
+        "actorId": { "type": "string" },
+        "actorName": { "type": "string" },
+        "kind": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorId", "kind", "title", "body", "read", "createdAt"]
+    },
+    "SponsorshipPackage": {
+      "title": "SponsorshipPackage",
+      "description": "Admin-configured sponsorship package pricing in INR.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "targetViews": { "type": "integer" },
+        "priceInr": { "type": "integer" },
+        "minDays": { "type": "integer" },
+        "maxDays": { "type": "integer" },
+        "available": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "targetViews", "priceInr", "minDays", "maxDays", "available", "updatedAt"]
+    },
+    "SponsorshipCampaign": {
+      "title": "SponsorshipCampaign",
+      "description": "Sponsored Reel campaign with server-verified payment activation and unique view cap.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "ownerUsername": { "type": "string" },
+        "reelId": { "type": "string" },
+        "reelCaption": { "type": "string" },
+        "packageId": { "type": "string" },
+        "packageTitle": { "type": "string" },
+        "targetUniqueViews": { "type": "integer" },
+        "uniqueViewsCount": { "type": "integer" },
+        "priceInr": { "type": "integer" },
+        "startDateMs": { "type": "integer" },
+        "endDateMs": { "type": "integer" },
+        "status": { "type": "string", "enum": ["pending_payment", "active", "paused", "completed", "cancelled", "expired"] },
+        "paymentStatus": { "type": "string", "enum": ["pending", "verified", "failed", "refunded"] },
+        "razorpayOrderId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "reelId", "packageId", "targetUniqueViews", "uniqueViewsCount", "priceInr", "startDateMs", "endDateMs", "status", "paymentStatus", "createdAt", "updatedAt"]
+    },
+    "UniqueSponsoredView": {
+      "title": "UniqueSponsoredView",
+      "description": "Immutable 1-per-user-per-campaign unique view record keyed by viewerId.",
+      "type": "object",
+      "properties": {
+        "campaignId": { "type": "string" },
+        "viewerId": { "type": "string" },
+        "watchSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["campaignId", "viewerId", "watchSeconds", "createdAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Razorpay payment intent and server-verified transaction record in INR.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "campaignId": { "type": "string" },
+        "packageId": { "type": "string" },
+        "amountInr": { "type": "integer" },
+        "currency": { "type": "string", "enum": ["INR"] },
+        "status": { "type": "string", "enum": ["created", "pending", "verified", "failed", "refunded"] },
+        "razorpayOrderId": { "type": "string" },
+        "razorpayPaymentId": { "type": "string" },
+        "method": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "campaignId", "amountInr", "currency", "status", "createdAt", "updatedAt"]
+    },
+    "ReportItem": {
+      "title": "ReportItem",
+      "description": "Moderation report for users, reels, messages, or live streams.",
+      "type": "object",
+      "properties": {
+        "reporterId": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["user", "reel", "post", "message", "live", "support"] },
+        "targetId": { "type": "string" },
+        "reason": { "type": "string" },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "reviewed", "resolved", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterId", "targetType", "targetId", "reason", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Public profile records." },
+    "/users/{userId}/private/{docId}": { "schema": { "$ref": "#/entities/UserPrivateInfo" }, "description": "Owner-only PII and privacy preferences." },
+    "/users/{userId}/blocked/{blockedUserId}": { "schema": "BlockedUser", "description": "User blocklist." },
+    "/users/{userId}/notifications/{notifId}": { "schema": { "$ref": "#/entities/NotificationItem" }, "description": "Per-user notifications." },
+    "/usernames/{username}": { "schema": { "$ref": "#/entities/UsernameClaim" }, "description": "Unique handle index." },
+    "/admins/{userId}": { "schema": "AdminRole", "description": "Server-managed administrator role records." },
+    "/follows/{followId}": { "schema": { "$ref": "#/entities/FollowEdge" }, "description": "Follower relationships." },
+    "/posts/{postId}": { "schema": { "$ref": "#/entities/Post" }, "description": "Home feed posts." },
+    "/reels/{reelId}": { "schema": { "$ref": "#/entities/Reel" }, "description": "Reels vertical video metadata." },
+    "/reels/{reelId}/comments/{commentId}": { "schema": "ReelComment", "description": "Comments and replies on a Reel." },
+    "/reels/{reelId}/likes/{uid}": { "schema": "LikeRecord", "description": "Per-user Reel likes." },
+    "/statuses/{statusId}": { "schema": { "$ref": "#/entities/StatusStory" }, "description": "Expiring 24h status stories." },
+    "/statuses/{statusId}/viewers/{viewerId}": { "schema": "StatusViewer", "description": "Status viewer receipts." },
+    "/chats/{chatId}": { "schema": { "$ref": "#/entities/ChatThread" }, "description": "1-to-1 chat threads." },
+    "/chats/{chatId}/messages/{messageId}": { "schema": { "$ref": "#/entities/ChatMessage" }, "description": "Real-time chat messages." },
+    "/calls/{callId}": { "schema": { "$ref": "#/entities/CallSession" }, "description": "Voice/video call signaling sessions." },
+    "/live_streams/{streamId}": { "schema": { "$ref": "#/entities/LiveStream" }, "description": "Live broadcast rooms." },
+    "/live_streams/{streamId}/comments/{commentId}": { "schema": "LiveComment", "description": "Live stream realtime comments." },
+    "/sponsorship_packages/{packageId}": { "schema": { "$ref": "#/entities/SponsorshipPackage" }, "description": "Sponsorship pricing catalog." },
+    "/sponsorship_campaigns/{campaignId}": { "schema": { "$ref": "#/entities/SponsorshipCampaign" }, "description": "Reel sponsorship campaigns." },
+    "/sponsorship_campaigns/{campaignId}/unique_views/{viewerId}": { "schema": { "$ref": "#/entities/UniqueSponsoredView" }, "description": "Immutable unique viewer tracking records." },
+    "/payments/{paymentId}": { "schema": { "$ref": "#/entities/PaymentRecord" }, "description": "Razorpay payment intents and verified transactions." },
+    "/reports/{reportId}": { "schema": { "$ref": "#/entities/ReportItem" }, "description": "Moderation and customer support tickets." },
+    "/app_settings/{docId}": { "schema": "AppSettings", "description": "Global feature toggles and support settings." },
+    "/admin_logs/{logId}": { "schema": "AdminLog", "description": "Immutable admin audit log." }
+  }
+}

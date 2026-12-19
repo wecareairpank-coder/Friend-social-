@@ -1,0 +1,382 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.credentials.CredentialManager
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.auth.AuthScreen
+import com.example.auth.LuxurySplashScreen
+import com.example.auth.ProfileOnboardingScreen
+import com.example.auth.signOutUser
+import com.example.data.FriendSocialRepository
+import com.example.data.SponsorshipAdminRepository
+import com.example.data.ThemePreferences
+import com.example.data.UiState
+import com.example.ui.components.CenteredLoading
+import com.example.ui.screens.ActiveCallOverlay
+import com.example.ui.screens.AdminPanelScreen
+import com.example.ui.screens.CameraScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LiveStreamingScreen
+import com.example.ui.screens.MessagesScreen
+import com.example.ui.screens.NotificationsScreen
+import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.ReelsScreen
+import com.example.ui.screens.SearchScreen
+import com.example.ui.screens.SettingsSupportScreen
+import com.example.ui.screens.SponsorshipScreen
+import com.example.ui.theme.FriendSocialTheme
+import com.example.ui.viewmodel.FriendSocialViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private enum class MainTab(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String
+) {
+    HOME("Home", Icons.Filled.Home, Icons.Outlined.Home, "nav_home"),
+    SEARCH("Search", Icons.Filled.Search, Icons.Outlined.Search, "nav_search"),
+    REELS("Reels", Icons.Filled.Movie, Icons.Outlined.Movie, "nav_reels"),
+    ALERTS("Alerts", Icons.Filled.Notifications, Icons.Outlined.Notifications, "nav_alerts"),
+    PROFILE("Profile", Icons.Filled.Person, Icons.Outlined.Person, "nav_profile")
+}
+
+private sealed interface SubRoute {
+    data object None : SubRoute
+    data object Camera : SubRoute
+    data class Messages(val initialChatId: String? = null) : SubRoute
+    data object Live : SubRoute
+    data object Sponsorship : SubRoute
+    data object SettingsSupport : SubRoute
+    data object AdminPanel : SubRoute
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val context = LocalContext.current
+            val prefs = remember { ThemePreferences(context.applicationContext) }
+            val darkMode by prefs.darkModeFlow.collectAsStateWithLifecycle(initialValue = true)
+            val scope = rememberCoroutineScope()
+
+            FriendSocialTheme(darkTheme = darkMode) {
+                FriendSocialRoot(
+                    darkMode = darkMode,
+                    onToggleDarkMode = { enabled ->
+                        scope.launch { prefs.setDarkMode(enabled) }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FriendSocialRoot(
+    darkMode: Boolean,
+    onToggleDarkMode: (Boolean) -> Unit
+) {
+    var showSplash by remember { mutableStateOf(true) }
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+    LaunchedEffect(Unit) {
+        delay(900L)
+        showSplash = false
+    }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth -> currentUser = auth.currentUser }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    if (showSplash) {
+        LuxurySplashScreen()
+        return
+    }
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+    } else {
+        key(user.uid) {
+            AuthenticatedFriendSocialShell(
+                currentUserId = user.uid,
+                email = user.email.orEmpty(),
+                displayName = user.displayName.orEmpty(),
+                darkMode = darkMode,
+                onToggleDarkMode = onToggleDarkMode
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedFriendSocialShell(
+    currentUserId: String,
+    email: String,
+    displayName: String,
+    darkMode: Boolean,
+    onToggleDarkMode: (Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember { CredentialManager.create(context) }
+
+    val vm: FriendSocialViewModel = viewModel(
+        key = currentUserId,
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                FriendSocialViewModel(
+                    socialRepo = FriendSocialRepository(db),
+                    sponsorRepo = SponsorshipAdminRepository(db),
+                    currentUserId = currentUserId
+                )
+            }
+        }
+    )
+
+    val profileState by vm.myProfile.collectAsStateWithLifecycle()
+    val notifications by vm.notifications.collectAsStateWithLifecycle()
+    val calls by vm.calls.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var selectedTab by remember { mutableStateOf(MainTab.HOME) }
+    var subRoute by remember { mutableStateOf<SubRoute>(SubRoute.None) }
+
+    LaunchedEffect(vm) {
+        vm.toastMessage.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val signOutAction = {
+        signOutUser(credentialManager, scope)
+    }
+
+    when (val pState = profileState) {
+        UiState.Loading -> Box(Modifier.fillMaxSize()) { CenteredLoading("Loading your luxury profile…") }
+        is UiState.Error -> {
+            val parts = displayName.split(" ")
+            ProfileOnboardingScreen(
+                repository = vm.socialRepo,
+                defaultFirstName = parts.firstOrNull().orEmpty(),
+                defaultLastName = parts.drop(1).joinToString(" "),
+                email = email,
+                onCompleted = { vm.emitMessage("Welcome to Friend Social!") },
+                onSignOut = signOutAction
+            )
+        }
+        is UiState.Success -> {
+            val myProfile = pState.data
+            if (myProfile == null) {
+                val parts = displayName.split(" ")
+                ProfileOnboardingScreen(
+                    repository = vm.socialRepo,
+                    defaultFirstName = parts.firstOrNull().orEmpty(),
+                    defaultLastName = parts.drop(1).joinToString(" "),
+                    email = email,
+                    onCompleted = { vm.emitMessage("Welcome to Friend Social!") },
+                    onSignOut = signOutAction
+                )
+            } else {
+                val activeCall = calls.firstOrNull { it.status == "ringing" || it.status == "accepted" }
+                val unreadCount = notifications.count { !it.read }
+
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Scaffold(
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                        contentWindowInsets = WindowInsets.safeDrawing,
+                        bottomBar = {
+                            if (subRoute == SubRoute.None) {
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surface
+                                ) {
+                                    MainTab.entries.forEach { tab ->
+                                        val isSelected = selectedTab == tab
+                                        NavigationBarItem(
+                                            selected = isSelected,
+                                            onClick = { selectedTab = tab },
+                                            label = { Text(tab.label) },
+                                            colors = NavigationBarItemDefaults.colors(
+                                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                                indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                                            ),
+                                            modifier = Modifier.testTag(tab.testTag),
+                                            icon = {
+                                                if (tab == MainTab.ALERTS && unreadCount > 0) {
+                                                    BadgedBox(badge = { Badge { Text("$unreadCount") } }) {
+                                                        Icon(if (isSelected) tab.selectedIcon else tab.unselectedIcon, contentDescription = tab.label)
+                                                    }
+                                                } else {
+                                                    Icon(if (isSelected) tab.selectedIcon else tab.unselectedIcon, contentDescription = tab.label)
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    ) { innerPadding ->
+                        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                            when (val sr = subRoute) {
+                                SubRoute.Camera -> CameraScreen(
+                                    vm = vm,
+                                    myProfile = myProfile,
+                                    onBack = { subRoute = SubRoute.None },
+                                    onPublished = {
+                                        subRoute = SubRoute.None
+                                        selectedTab = MainTab.REELS
+                                    }
+                                )
+                                is SubRoute.Messages -> MessagesScreen(
+                                    vm = vm,
+                                    myProfile = myProfile,
+                                    initialChatId = sr.initialChatId,
+                                    onBack = { subRoute = SubRoute.None },
+                                    onStartCall = { target, type ->
+                                        scope.launch {
+                                            vm.socialRepo.startCall(myProfile, target, type)
+                                                .onFailure { vm.emitMessage(it.localizedMessage ?: "Call failed") }
+                                        }
+                                    }
+                                )
+                                SubRoute.Live -> LiveStreamingScreen(
+                                    vm = vm,
+                                    myProfile = myProfile,
+                                    onBack = { subRoute = SubRoute.None }
+                                )
+                                SubRoute.Sponsorship -> SponsorshipScreen(
+                                    vm = vm,
+                                    myProfile = myProfile,
+                                    onBack = { subRoute = SubRoute.None }
+                                )
+                                SubRoute.SettingsSupport -> SettingsSupportScreen(
+                                    vm = vm,
+                                    myProfile = myProfile,
+                                    onBack = { subRoute = SubRoute.None },
+                                    onDeactivated = signOutAction
+                                )
+                                SubRoute.AdminPanel -> AdminPanelScreen(
+                                    vm = vm,
+                                    onBack = { subRoute = SubRoute.None }
+                                )
+                                SubRoute.None -> when (selectedTab) {
+                                    MainTab.HOME -> HomeScreen(
+                                        vm = vm,
+                                        myProfile = myProfile,
+                                        onOpenCamera = { subRoute = SubRoute.Camera },
+                                        onOpenMessages = { subRoute = SubRoute.Messages() },
+                                        onOpenLive = { subRoute = SubRoute.Live },
+                                        onOpenReels = { selectedTab = MainTab.REELS }
+                                    )
+                                    MainTab.SEARCH -> SearchScreen(
+                                        vm = vm,
+                                        myProfile = myProfile,
+                                        onOpenChatWith = { chatId -> subRoute = SubRoute.Messages(chatId) },
+                                        onStartCall = { target, type ->
+                                            scope.launch {
+                                                vm.socialRepo.startCall(myProfile, target, type)
+                                                    .onFailure { vm.emitMessage(it.localizedMessage ?: "Call failed") }
+                                            }
+                                        }
+                                    )
+                                    MainTab.REELS -> ReelsScreen(
+                                        vm = vm,
+                                        myProfile = myProfile,
+                                        onOpenCamera = { subRoute = SubRoute.Camera }
+                                    )
+                                    MainTab.ALERTS -> NotificationsScreen(
+                                        vm = vm,
+                                        myProfile = myProfile
+                                    )
+                                    MainTab.PROFILE -> ProfileScreen(
+                                        vm = vm,
+                                        myProfile = myProfile,
+                                        darkMode = darkMode,
+                                        onToggleDarkMode = onToggleDarkMode,
+                                        onOpenSponsorship = { subRoute = SubRoute.Sponsorship },
+                                        onOpenSettingsSupport = { subRoute = SubRoute.SettingsSupport },
+                                        onOpenAdminPanel = { subRoute = SubRoute.AdminPanel },
+                                        onSignOut = signOutAction
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Global Real-time Call Signaling Overlay
+                    if (activeCall != null) {
+                        Box(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                            ActiveCallOverlay(
+                                call = activeCall,
+                                myUserId = currentUserId,
+                                onAccept = { scope.launch { vm.socialRepo.updateCallStatus(activeCall.id, "accepted") } },
+                                onReject = { scope.launch { vm.socialRepo.updateCallStatus(activeCall.id, "rejected") } },
+                                onEnd = { scope.launch { vm.socialRepo.updateCallStatus(activeCall.id, "ended") } }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

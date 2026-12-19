@@ -1,0 +1,6 @@
+{
+  "name": "Friend Social",
+  "description": "Connect, chat, share Reels and Stories, go live, and run sponsored campaigns with verified unique views.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
