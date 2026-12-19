@@ -19,13 +19,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -84,6 +84,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ChatMessage
 import com.example.data.ChatThread
 import com.example.data.UserProfile
+import com.example.media.AppSoundPlayer
 import com.example.media.VoiceLimits
 import com.example.media.VoiceNotePlayer
 import com.example.media.VoiceNoteRecorder
@@ -106,8 +107,10 @@ fun MessagesScreen(
     vm: FriendSocialViewModel,
     myProfile: UserProfile,
     initialChatId: String?,
+    soundEnabled: Boolean = true,
     onBack: () -> Unit,
-    onStartCall: (UserProfile, String) -> Unit
+    onStartCall: (UserProfile, String) -> Unit,
+    onOpenUserProfile: (String) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val chats by vm.chats.collectAsStateWithLifecycle()
@@ -144,8 +147,10 @@ fun MessagesScreen(
             myProfile = myProfile,
             allUsers = users.filter { it.userId !in blockedIds },
             otherProfile = if (activeChat.isGroup) null else users.firstOrNull { it.userId != myProfile.userId && it.userId in activeChat.memberUids },
+            soundEnabled = soundEnabled,
             onBack = { activeChatId = null },
-            onStartCall = onStartCall
+            onStartCall = onStartCall,
+            onOpenUserProfile = onOpenUserProfile
         )
         return
     }
@@ -507,8 +512,10 @@ private fun ChatConversationScreen(
     myProfile: UserProfile,
     allUsers: List<UserProfile>,
     otherProfile: UserProfile?,
+    soundEnabled: Boolean,
     onBack: () -> Unit,
-    onStartCall: (UserProfile, String) -> Unit
+    onStartCall: (UserProfile, String) -> Unit,
+    onOpenUserProfile: (String) -> Unit
 ) {
     BackHandler { onBack() }
 
@@ -529,9 +536,11 @@ private fun ChatConversationScreen(
     var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
     var showGroupInfo by remember { mutableStateOf(false) }
 
-    // Real High-Clarity Voice Note Recorder & Player
+    // Real High-Clarity Voice Note Recorder, Player & Send Sound
     val voiceRecorder = remember { VoiceNoteRecorder(context) }
     val voicePlayer = remember { VoiceNotePlayer(context) }
+    val soundPlayer = remember { AppSoundPlayer(context) }
+    val listState = rememberLazyListState()
     var isRecordingVoice by remember { mutableStateOf(false) }
     var voiceSeconds by remember { mutableLongStateOf(0L) }
     var sendingVoice by remember { mutableStateOf(false) }
@@ -540,10 +549,18 @@ private fun ChatConversationScreen(
     var playingMsgId by remember { mutableStateOf<String?>(null) }
     var playProgress by remember { mutableFloatStateOf(0f) }
 
+    // Always scroll latest message cleanly into view above composer
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             voiceRecorder.cancel()
             voicePlayer.stop()
+            soundPlayer.release()
         }
     }
 
@@ -574,7 +591,9 @@ private fun ChatConversationScreen(
                             kind = "voice",
                             audioBase64 = note.base64,
                             audioDurationSec = note.durationSec
-                        ).onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to send voice message") }
+                        )
+                            .onSuccess { if (soundEnabled) soundPlayer.playMessageSent() }
+                            .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to send voice message") }
                     }
                     .onFailure { vm.emitMessage(it.localizedMessage ?: "Voice note failed") }
                 sendingVoice = false
@@ -622,7 +641,9 @@ private fun ChatConversationScreen(
                         body = "Shared a photo",
                         kind = "photo",
                         thumbnailBase64 = b64
-                    ).onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to send photo") }
+                    )
+                        .onSuccess { if (soundEnabled) soundPlayer.playMessageSent() }
+                        .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to send photo") }
                 } catch (e: Exception) {
                     vm.emitMessage(e.localizedMessage ?: "Could not load photo")
                 }
@@ -634,12 +655,16 @@ private fun ChatConversationScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .imePadding()
     ) {
         ScreenBackHeader(
             title = headerTitle,
             subtitle = headerSubtitle,
             onBack = onBack,
+            onTitleClick = if (!chat.isGroup && otherId.isNotBlank()) {
+                { onOpenUserProfile(otherId) }
+            } else {
+                { showGroupInfo = true }
+            },
             actions = {
                 if (chat.isGroup) {
                     IconButton(onClick = { showGroupInfo = true }) {
@@ -657,6 +682,7 @@ private fun ChatConversationScreen(
         )
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -763,6 +789,12 @@ private fun ChatConversationScreen(
                                         )
                                     }
                                 }
+                            } else if (isVoice) {
+                                Text(
+                                    "Older voice note (re-record to play)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isMine) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             } else {
                                 Text(msg.body, style = MaterialTheme.typography.bodyMedium)
                             }
@@ -884,9 +916,11 @@ private fun ChatConversationScreen(
                                             kind = "voice",
                                             audioBase64 = note.base64,
                                             audioDurationSec = note.durationSec
-                                        ).onFailure {
-                                            vm.emitMessage(it.localizedMessage ?: "Failed to send voice note")
-                                        }
+                                        )
+                                            .onSuccess { if (soundEnabled) soundPlayer.playMessageSent() }
+                                            .onFailure {
+                                                vm.emitMessage(it.localizedMessage ?: "Failed to send voice note")
+                                            }
                                     }
                                     .onFailure {
                                         vm.emitMessage(it.localizedMessage ?: "Voice note was too short")
@@ -936,6 +970,7 @@ private fun ChatConversationScreen(
                     replyTarget = null
                     scope.launch {
                         vm.socialRepo.sendMessage(chat, myProfile, text, replyPreview = preview)
+                            .onSuccess { if (soundEnabled) soundPlayer.playMessageSent() }
                             .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to send") }
                     }
                 }, modifier = Modifier.testTag("chat_send_button")) {
@@ -982,7 +1017,19 @@ private fun ChatConversationScreen(
                         val profile = usersById[uid]
                         val name = profile?.fullName ?: chat.memberNames[uid] ?: "Member"
                         val handle = profile?.username ?: chat.memberUsernames[uid] ?: ""
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    if (uid != myProfile.userId) {
+                                        showGroupInfo = false
+                                        onOpenUserProfile(uid)
+                                    }
+                                }
+                                .padding(vertical = 4.dp)
+                        ) {
                             LuxuryAvatar(
                                 name = name,
                                 imageUrl = profile?.avatarUrl.orEmpty(),

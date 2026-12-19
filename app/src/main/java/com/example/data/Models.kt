@@ -136,6 +136,7 @@ data class StatusStory(
     val kind: String = "text",
     val contentText: String = "",
     val thumbnailBase64: String = "",
+    val musicTrack: String = "",
     val accentIndex: Long = 0L,
     val privacy: String = "public",
     val viewsCount: Long = 0L,
@@ -191,8 +192,23 @@ data class CallSession(
     val memberUids: List<String> = emptyList(),
     val callType: String = "voice",
     val status: String = "ringing",
+    val offerSdp: String = "",
+    val offerType: String = "",
+    val answerSdp: String = "",
+    val answerType: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class IceCandidatePayload(
+    @DocumentId val id: String = "",
+    val senderId: String = "",
+    val candidate: String = "",
+    val sdpMid: String = "",
+    val sdpMLineIndex: Int = 0,
+    @ServerTimestamp val createdAt: Timestamp? = null
 )
 
 @Keep

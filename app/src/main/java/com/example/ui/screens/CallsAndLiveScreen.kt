@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Hearing
 import androidx.compose.material.icons.filled.LiveTv
@@ -54,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -313,6 +315,8 @@ private fun LiveRoomView(
 fun ActiveCallOverlay(
     call: CallSession,
     myUserId: String,
+    repository: com.example.data.FriendSocialRepository,
+    soundEnabled: Boolean = true,
     otherAvatarUrl: String = "",
     otherAvatarBase64: String = "",
     onAccept: () -> Unit,
@@ -320,13 +324,16 @@ fun ActiveCallOverlay(
     onEnd: () -> Unit
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val isIncoming = call.calleeId == myUserId && call.status == "ringing"
-    val otherName = if (call.callerId == myUserId) call.calleeName else call.callerName
+    val scope = rememberCoroutineScope()
+    val isCaller = call.callerId == myUserId
+    val isIncomingRinging = call.calleeId == myUserId && call.status == "ringing"
+    val isOutgoingRinging = isCaller && call.status == "ringing"
+    val isVideo = call.callType == "video"
+    val otherName = if (isCaller) call.calleeName else call.callerName
 
     var muted by remember { mutableStateOf(false) }
-    var camOff by remember { mutableStateOf(call.callType != "video") }
-    var speakerOn by remember { mutableStateOf(call.callType == "video") }
+    var camOff by remember { mutableStateOf(!isVideo) }
+    var speakerOn by remember { mutableStateOf(isVideo) }
     var seconds by remember(call.status) { mutableLongStateOf(0L) }
 
     var hasAudioPerm by remember {
@@ -347,22 +354,86 @@ fun ActiveCallOverlay(
         hasCameraPerm = result[Manifest.permission.CAMERA] == true || hasCameraPerm
     }
 
-    // Real Android AudioManager communication mode, speaker/earpiece routing & mic mute
+    // Request permissions immediately when entering a call if not yet granted
+    LaunchedEffect(call.id) {
+        val needed = mutableListOf<String>()
+        if (!hasAudioPerm) needed.add(Manifest.permission.RECORD_AUDIO)
+        if (isVideo && !hasCameraPerm) needed.add(Manifest.permission.CAMERA)
+        if (needed.isNotEmpty()) {
+            permLauncher.launch(needed.toTypedArray())
+        }
+    }
+
+    val soundPlayer = remember { com.example.media.AppSoundPlayer(context) }
     val audioController = remember { CallAudioController(context) }
 
-    DisposableEffect(call.id) {
-        audioController.acquireCallMode(speakerOn)
-        onDispose {
-            audioController.release()
+    // Real peer-to-peer WebRTC engine for two-way voice and face-to-face video
+    val rtcEngine = remember(call.id) {
+        com.example.media.WebRtcCallEngine(
+            context = context,
+            repo = repository,
+            callId = call.id,
+            myUserId = myUserId,
+            isCaller = isCaller,
+            isVideoCall = isVideo,
+            scope = scope
+        )
+    }
+    val remoteVideoTrack by rtcEngine.remoteVideoTrack.collectAsStateWithLifecycle()
+    val localVideoTrack by rtcEngine.localVideoTrack.collectAsStateWithLifecycle()
+    val rtcLabel by rtcEngine.connectionLabel.collectAsStateWithLifecycle()
+    val rtcConnected by rtcEngine.isConnected.collectAsStateWithLifecycle()
+
+    // Ringtone / ringback / OS call notification lifecycle
+    LaunchedEffect(call.status, isIncomingRinging, isOutgoingRinging, soundEnabled) {
+        when {
+            isIncomingRinging -> {
+                if (soundEnabled) soundPlayer.startIncomingRinging()
+                com.example.media.LocalNotificationHelper.showIncomingCallNotification(
+                    context = context,
+                    callerName = otherName,
+                    callType = call.callType
+                )
+            }
+            isOutgoingRinging -> {
+                com.example.media.LocalNotificationHelper.cancelCallNotification(context)
+                if (soundEnabled) soundPlayer.startOutgoingRingback()
+            }
+            call.status == "accepted" -> {
+                soundPlayer.stopAllCallSounds()
+                com.example.media.LocalNotificationHelper.cancelCallNotification(context)
+                audioController.acquireCallMode(speakerOn)
+            }
+            else -> {
+                soundPlayer.stopAllCallSounds()
+                com.example.media.LocalNotificationHelper.cancelCallNotification(context)
+            }
+        }
+    }
+
+    // Start WebRTC engine once call is accepted (and caller has mic/cam permission)
+    LaunchedEffect(call.status, hasAudioPerm, hasCameraPerm) {
+        if (call.status == "accepted") {
+            rtcEngine.start(
+                hasAudioPermission = hasAudioPerm,
+                hasCameraPermission = hasCameraPerm
+            )
         }
     }
 
     LaunchedEffect(muted) {
         audioController.setMicMuted(muted)
+        rtcEngine.setMicMuted(muted)
     }
 
-    LaunchedEffect(speakerOn) {
-        audioController.setSpeakerphone(speakerOn)
+    LaunchedEffect(camOff) {
+        rtcEngine.setVideoEnabled(!camOff)
+    }
+
+    LaunchedEffect(speakerOn, call.status) {
+        if (call.status == "accepted") {
+            audioController.setSpeakerphone(speakerOn)
+        }
     }
 
     LaunchedEffect(call.status) {
@@ -374,143 +445,226 @@ fun ActiveCallOverlay(
         }
     }
 
-    // Optional live self-camera preview for video calls
-    var selfPreviewRef by remember { mutableStateOf<PreviewView?>(null) }
-    LaunchedEffect(hasCameraPerm, camOff, call.callType, selfPreviewRef) {
-        val pv = selfPreviewRef ?: return@LaunchedEffect
-        if (call.callType != "video" || camOff || !hasCameraPerm) return@LaunchedEffect
-        val providerFuture = ProcessCameraProvider.getInstance(context)
-        providerFuture.addListener({
-            try {
-                val provider = providerFuture.get()
-                val preview = Preview.Builder().build().also {
-                    it.surfaceProvider = pv.surfaceProvider
-                }
-                val selector = if (provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
-                    CameraSelector.DEFAULT_FRONT_CAMERA
-                } else {
-                    CameraSelector.DEFAULT_BACK_CAMERA
-                }
-                provider.unbindAll()
-                provider.bindToLifecycle(lifecycleOwner, selector, preview)
-            } catch (_: Exception) {
-            }
-        }, ContextCompat.getMainExecutor(context))
-    }
-
-    DisposableEffect(Unit) {
+    DisposableEffect(call.id) {
         onDispose {
-            try {
-                ProcessCameraProvider.getInstance(context).get().unbindAll()
-            } catch (_: Exception) {
-            }
+            soundPlayer.release()
+            com.example.media.LocalNotificationHelper.cancelCallNotification(context)
+            rtcEngine.dispose()
+            audioController.release()
         }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBg.copy(alpha = 0.96f))
+            .background(ObsidianBg.copy(alpha = 0.98f))
     ) {
-        // Real self-camera background when video call is active
-        if (call.callType == "video" && !camOff && hasCameraPerm) {
-            AndroidView(
-                factory = { ctx ->
-                    PreviewView(ctx).apply {
-                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                        scaleType = PreviewView.ScaleType.FILL_CENTER
-                    }.also { selfPreviewRef = it }
-                },
-                update = { selfPreviewRef = it },
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.42f)))
+        // FULL-SCREEN REMOTE CALLER FACE VIDEO (WebRTC)
+        if (isVideo && call.status == "accepted" && remoteVideoTrack != null) {
+            key(remoteVideoTrack) {
+                AndroidView(
+                    factory = { ctx ->
+                        org.webrtc.SurfaceViewRenderer(ctx).apply {
+                            init(rtcEngine.eglBase.eglBaseContext, null)
+                            setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                            setEnableHardwareScaler(true)
+                            setMirror(false)
+                            remoteVideoTrack?.addSink(this)
+                        }
+                    },
+                    onRelease = { view ->
+                        try {
+                            remoteVideoTrack?.removeSink(view)
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            view.release()
+                        } catch (_: Exception) {
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        } else if (isVideo && !camOff && localVideoTrack != null && call.status == "accepted") {
+            // While waiting for remote camera frame, show local preview full-screen softly
+            key(localVideoTrack) {
+                AndroidView(
+                    factory = { ctx ->
+                        org.webrtc.SurfaceViewRenderer(ctx).apply {
+                            init(rtcEngine.eglBase.eglBaseContext, null)
+                            setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                            setEnableHardwareScaler(true)
+                            setMirror(true)
+                            localVideoTrack?.addSink(this)
+                        }
+                    },
+                    onRelease = { view ->
+                        try {
+                            localVideoTrack?.removeSink(view)
+                        } catch (_: Exception) {
+                        }
+                        try {
+                            view.release()
+                        } catch (_: Exception) {
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
         }
 
-        Column(
-            modifier = Modifier.align(Alignment.Center).padding(horizontal = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            LuxuryAvatar(
-                name = otherName,
-                imageUrl = otherAvatarUrl,
-                avatarBase64 = otherAvatarBase64,
-                size = 104.dp,
-                ringActive = true
-            )
-            Text(otherName, style = MaterialTheme.typography.headlineMedium, color = Color.White)
-            val statusLabel = when (call.status) {
-                "ringing" -> if (isIncoming) "Incoming ${call.callType} call…" else "Ringing…"
-                "accepted" -> "${(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')} • " +
-                    if (muted) "Mic muted" else if (speakerOn) "Speakerphone ON" else "Earpiece HD Voice"
-                else -> call.status.replaceFirstChar { it.uppercase() }
-            }
-            Text(statusLabel, style = MaterialTheme.typography.bodyLarge, color = ChampagneGold)
-
-            // Clear Audio Status Pill
+        // PICTURE-IN-PICTURE LOCAL SELF CAMERA (when remote video is visible)
+        if (isVideo && call.status == "accepted" && remoteVideoTrack != null && !camOff && localVideoTrack != null) {
             Surface(
-                color = Color.White.copy(alpha = 0.10f),
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.35f))
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.5.dp, ChampagneGold),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 20.dp, end = 16.dp)
+                    .size(width = 112.dp, height = 156.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        if (speakerOn) Icons.Default.VolumeUp else Icons.Default.Hearing,
-                        contentDescription = null,
-                        tint = ChampagneGold,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        if (muted) "Microphone Muted" else "HD Call Audio Mode Active",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White
+                key(localVideoTrack) {
+                    AndroidView(
+                        factory = { ctx ->
+                            org.webrtc.SurfaceViewRenderer(ctx).apply {
+                                init(rtcEngine.eglBase.eglBaseContext, null)
+                                setScalingType(org.webrtc.RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                                setEnableHardwareScaler(true)
+                                setMirror(true)
+                                setZOrderMediaOverlay(true)
+                                localVideoTrack?.addSink(this)
+                            }
+                        },
+                        onRelease = { view ->
+                            try {
+                                localVideoTrack?.removeSink(view)
+                            } catch (_: Exception) {
+                            }
+                            try {
+                                view.release()
+                            } catch (_: Exception) {
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }
+        }
 
-            if (!hasAudioPerm || (call.callType == "video" && !hasCameraPerm)) {
-                OutlinedButton(
-                    onClick = {
-                        permLauncher.launch(
-                            if (call.callType == "video") arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
-                            else arrayOf(Manifest.permission.RECORD_AUDIO)
+        // Center Avatar & Call Status (hidden when remote face video is actively filling screen)
+        if (!(isVideo && call.status == "accepted" && remoteVideoTrack != null)) {
+            Column(
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                LuxuryAvatar(
+                    name = otherName,
+                    imageUrl = otherAvatarUrl,
+                    avatarBase64 = otherAvatarBase64,
+                    size = 104.dp,
+                    ringActive = true
+                )
+                Text(otherName, style = MaterialTheme.typography.headlineMedium, color = Color.White)
+                val statusLabel = when (call.status) {
+                    "ringing" -> if (isIncomingRinging) "Incoming ${call.callType} call…" else "Ringing…"
+                    "accepted" -> "${(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')} • " +
+                        if (muted) "Mic muted" else if (speakerOn) "Speaker ON" else "Earpiece HD"
+                    else -> call.status.replaceFirstChar { it.uppercase() }
+                }
+                Text(statusLabel, style = MaterialTheme.typography.bodyLarge, color = ChampagneGold)
+
+                Surface(
+                    color = Color.White.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (rtcConnected) EmeraldOnline.copy(alpha = 0.65f) else ChampagneGold.copy(alpha = 0.35f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            if (speakerOn) Icons.Default.VolumeUp else Icons.Default.Hearing,
+                            contentDescription = null,
+                            tint = if (rtcConnected) EmeraldOnline else ChampagneGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            if (call.status == "accepted") rtcLabel else if (isIncomingRinging) "Ringing…" else "Waiting for answer…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
                         )
                     }
-                ) {
-                    Text("Allow Mic${if (call.callType == "video") " & Camera" else ""}", color = ChampagneGold)
+                }
+
+                if (!hasAudioPerm || (isVideo && !hasCameraPerm)) {
+                    OutlinedButton(
+                        onClick = {
+                            permLauncher.launch(
+                                if (isVideo) arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+                                else arrayOf(Manifest.permission.RECORD_AUDIO)
+                            )
+                        }
+                    ) {
+                        Text("Allow Mic${if (isVideo) " & Camera" else ""}", color = ChampagneGold)
+                    }
                 }
             }
-
-            Text(
-                "Signaling & audio routing are live. Connect a TURN/LiveKit server for real-time peer voice transport across networks.",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.62f),
-                textAlign = TextAlign.Center
-            )
+        } else {
+            // Compact top-left name + timer pill while remote video is filling screen
+            Surface(
+                color = Color.Black.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.align(Alignment.TopStart).padding(top = 20.dp, start = 16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(otherName, color = Color.White, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "${(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}",
+                        color = ChampagneGold,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
         }
 
+        // Bottom Call Controls
         Row(
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.35f))
+                .padding(horizontal = 16.dp, vertical = 24.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (isIncoming) {
+            if (isIncomingRinging) {
                 IconButton(
-                    onClick = onReject,
+                    onClick = {
+                        soundPlayer.stopAllCallSounds()
+                        com.example.media.LocalNotificationHelper.cancelCallNotification(context)
+                        onReject()
+                    },
                     modifier = Modifier.size(64.dp).clip(CircleShape).background(CrimsonAlert)
                 ) {
                     Icon(Icons.Default.CallEnd, contentDescription = "Reject call", tint = Color.White)
                 }
                 IconButton(
                     onClick = {
-                        if (!hasAudioPerm) {
+                        soundPlayer.stopAllCallSounds()
+                        com.example.media.LocalNotificationHelper.cancelCallNotification(context)
+                        if (!hasAudioPerm || (isVideo && !hasCameraPerm)) {
                             permLauncher.launch(
-                                if (call.callType == "video") arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+                                if (isVideo) arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
                                 else arrayOf(Manifest.permission.RECORD_AUDIO)
                             )
                         }
@@ -523,30 +677,43 @@ fun ActiveCallOverlay(
             } else {
                 IconButton(
                     onClick = { muted = !muted },
-                    modifier = Modifier.size(54.dp).clip(CircleShape).background(if (muted) CrimsonAlert.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.14f))
+                    modifier = Modifier.size(52.dp).clip(CircleShape).background(if (muted) CrimsonAlert.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.16f))
                 ) {
                     Icon(if (muted) Icons.Default.MicOff else Icons.Default.Mic, contentDescription = "Mute microphone", tint = Color.White)
                 }
-                IconButton(
-                    onClick = {
-                        if (camOff && !hasCameraPerm) {
-                            permLauncher.launch(arrayOf(Manifest.permission.CAMERA))
-                        }
-                        camOff = !camOff
-                    },
-                    modifier = Modifier.size(54.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.14f))
-                ) {
-                    Icon(if (camOff) Icons.Default.VideocamOff else Icons.Default.Videocam, contentDescription = "Toggle camera", tint = Color.White)
+                if (isVideo) {
+                    IconButton(
+                        onClick = {
+                            if (camOff && !hasCameraPerm) {
+                                permLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+                            }
+                            camOff = !camOff
+                        },
+                        modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f))
+                    ) {
+                        Icon(if (camOff) Icons.Default.VideocamOff else Icons.Default.Videocam, contentDescription = "Toggle camera", tint = Color.White)
+                    }
+                    IconButton(
+                        onClick = { rtcEngine.switchCamera() },
+                        modifier = Modifier.size(52.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f))
+                    ) {
+                        Icon(Icons.Default.Cameraswitch, contentDescription = "Switch camera", tint = Color.White)
+                    }
                 }
                 IconButton(
                     onClick = { speakerOn = !speakerOn },
-                    modifier = Modifier.size(54.dp).clip(CircleShape).background(if (speakerOn) ChampagneGold.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.14f))
+                    modifier = Modifier.size(52.dp).clip(CircleShape).background(if (speakerOn) ChampagneGold.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.16f))
                 ) {
                     Icon(Icons.Default.VolumeUp, contentDescription = "Toggle speakerphone", tint = if (speakerOn) ChampagneGold else Color.White)
                 }
                 IconButton(
-                    onClick = onEnd,
-                    modifier = Modifier.size(64.dp).clip(CircleShape).background(CrimsonAlert)
+                    onClick = {
+                        soundPlayer.stopAllCallSounds()
+                        com.example.media.LocalNotificationHelper.cancelCallNotification(context)
+                        rtcEngine.dispose()
+                        onEnd()
+                    },
+                    modifier = Modifier.size(62.dp).clip(CircleShape).background(CrimsonAlert)
                 ) {
                     Icon(Icons.Default.CallEnd, contentDescription = "End call", tint = Color.White)
                 }

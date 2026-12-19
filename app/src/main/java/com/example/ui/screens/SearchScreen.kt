@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -57,7 +58,8 @@ fun SearchScreen(
     vm: FriendSocialViewModel,
     myProfile: UserProfile,
     onOpenChatWith: (String) -> Unit,
-    onStartCall: (UserProfile, String) -> Unit
+    onStartCall: (UserProfile, String) -> Unit,
+    onOpenUserProfile: (String) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val users by vm.activeUsers.collectAsStateWithLifecycle()
@@ -125,27 +127,35 @@ fun SearchScreen(
                     ) {
                         Column(modifier = Modifier.padding(14.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                LuxuryAvatar(
-                                    name = user.fullName,
-                                    imageUrl = user.avatarUrl,
-                                    avatarBase64 = user.avatarBase64,
-                                    size = 48.dp,
-                                    ringActive = user.verified
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(user.fullName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        if (user.verified) {
-                                            Spacer(Modifier.width(4.dp))
-                                            VerifiedBadge()
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { onOpenUserProfile(user.userId) }
+                                        .testTag("open_profile_${user.username}")
+                                ) {
+                                    LuxuryAvatar(
+                                        name = user.fullName,
+                                        imageUrl = user.avatarUrl,
+                                        avatarBase64 = user.avatarBase64,
+                                        size = 48.dp,
+                                        ringActive = user.verified
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(user.fullName, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (user.verified) {
+                                                Spacer(Modifier.width(4.dp))
+                                                VerifiedBadge()
+                                            }
+                                            if (user.accountPrivacy == "private") {
+                                                Spacer(Modifier.width(4.dp))
+                                                Icon(Icons.Default.Lock, contentDescription = "Private", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
                                         }
-                                        if (user.accountPrivacy == "private") {
-                                            Spacer(Modifier.width(4.dp))
-                                            Icon(Icons.Default.Lock, contentDescription = "Private", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
+                                        Text("@${user.username} • ${user.followersCount} followers", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    Text("@${user.username} • ${user.followersCount} followers", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
 
                                 if (isFollowing || isRequested) {

@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -160,6 +161,7 @@ fun ScreenBackHeader(
     title: String,
     subtitle: String? = null,
     onBack: () -> Unit,
+    onTitleClick: (() -> Unit)? = null,
     actions: @Composable () -> Unit = {}
 ) {
     Row(
@@ -174,7 +176,14 @@ fun ScreenBackHeader(
                 contentDescription = "Navigate back"
             )
         }
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .then(
+                    if (onTitleClick != null) Modifier.clickable { onTitleClick() }
+                    else Modifier
+                )
+        ) {
             Text(title, style = MaterialTheme.typography.headlineSmall)
             if (!subtitle.isNullOrBlank()) {
                 Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)

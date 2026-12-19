@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -56,7 +57,8 @@ fun SettingsSupportScreen(
     vm: FriendSocialViewModel,
     myProfile: UserProfile,
     onBack: () -> Unit,
-    onDeactivated: () -> Unit
+    onDeactivated: () -> Unit,
+    onOpenUserProfile: (String) -> Unit = {}
 ) {
     BackHandler { onBack() }
 
@@ -141,7 +143,12 @@ fun SettingsSupportScreen(
                         } else {
                             blockedIds.forEach { id ->
                                 val blockedUser = usersById[id]
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onOpenUserProfile(id) }
+                                ) {
                                     Text(
                                         blockedUser?.let { "${it.fullName} (@${it.username})" } ?: id.take(18),
                                         modifier = Modifier.weight(1f),

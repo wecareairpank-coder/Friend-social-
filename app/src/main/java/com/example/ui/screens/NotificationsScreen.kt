@@ -55,7 +55,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun NotificationsScreen(
     vm: FriendSocialViewModel,
-    myProfile: UserProfile
+    myProfile: UserProfile,
+    onOpenUserProfile: (String) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val items by vm.notifications.collectAsStateWithLifecycle()
@@ -100,17 +101,24 @@ fun NotificationsScreen(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                 ) {
                     Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        LuxuryAvatar(
-                            name = requester?.fullName ?: "Member",
-                            imageUrl = requester?.avatarUrl.orEmpty(),
-                            avatarBase64 = requester?.avatarBase64.orEmpty(),
-                            size = 40.dp
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(requester?.fullName ?: "New follow request", style = MaterialTheme.typography.titleSmall)
-                            if (requester != null) {
-                                Text("@${requester.username}", style = MaterialTheme.typography.labelSmall, color = ChampagneGold)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f).clickable {
+                                if (edge.followerId.isNotBlank()) onOpenUserProfile(edge.followerId)
+                            }
+                        ) {
+                            LuxuryAvatar(
+                                name = requester?.fullName ?: "Member",
+                                imageUrl = requester?.avatarUrl.orEmpty(),
+                                avatarBase64 = requester?.avatarBase64.orEmpty(),
+                                size = 40.dp
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(requester?.fullName ?: "New follow request", style = MaterialTheme.typography.titleSmall)
+                                if (requester != null) {
+                                    Text("@${requester.username}", style = MaterialTheme.typography.labelSmall, color = ChampagneGold)
+                                }
                             }
                         }
                         TextButton(onClick = {

@@ -93,6 +93,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.auth.findActivity
 import com.example.data.UserProfile
+import com.example.media.BuiltInMusicLibrary
+import com.example.media.BuiltInMusicPicker
+import com.example.media.BuiltInMusicPlayer
 import com.example.media.CameraFilters
 import com.example.media.MediaLimits
 import com.example.media.VideoMetadata
@@ -156,13 +159,19 @@ fun CameraScreen(
     var selectedFilter by remember { mutableStateOf("Original") }
     var filterIntensity by remember { mutableFloatStateOf(0.85f) }
     var showFilterDrawer by remember { mutableStateOf(true) }
-    var selectedMusic by remember { mutableStateOf("Original Sound") }
+    var selectedMusic by remember { mutableStateOf(BuiltInMusicLibrary.ORIGINAL_SOUND) }
+    var previewingTrack by remember { mutableStateOf<String?>(null) }
+    val musicPlayer = remember { BuiltInMusicPlayer(context) }
     var selectedSpeed by remember { mutableStateOf("1.0x") }
     var trimStartSec by remember { mutableFloatStateOf(0f) }
     var trimEndSec by remember { mutableFloatStateOf(0f) }
     var previewMuted by remember { mutableStateOf(false) }
     var publishing by remember { mutableStateOf(false) }
     var uploadProgress by remember { mutableFloatStateOf(0f) }
+
+    DisposableEffect(Unit) {
+        onDispose { musicPlayer.stop() }
+    }
 
     val isFrontCamera = lensFacing == CameraSelector.LENS_FACING_FRONT
 
@@ -619,20 +628,20 @@ fun CameraScreen(
                 }
             }
 
-            Text("Licensed Track", style = MaterialTheme.typography.titleMedium)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.horizontalScroll(rememberScrollState())
-            ) {
-                listOf("Original Sound", "Midnight Gold", "Sapphire Pulse").forEach { t ->
-                    FilterChip(
-                        selected = selectedMusic == t,
-                        onClick = { selectedMusic = t },
-                        label = { Text(t) },
-                        leadingIcon = { Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                    )
+            BuiltInMusicPicker(
+                selectedTrack = selectedMusic,
+                previewingTrack = previewingTrack,
+                onSelect = { selectedMusic = it },
+                onTogglePreview = { trackId ->
+                    if (trackId == BuiltInMusicLibrary.ORIGINAL_SOUND || previewingTrack == trackId) {
+                        musicPlayer.stop()
+                        previewingTrack = null
+                    } else {
+                        previewingTrack = trackId
+                        scope.launch { musicPlayer.playTrack(trackId, volume = 0.65f, muted = previewMuted) }
+                    }
                 }
-            }
+            )
 
             if (publishing && fitsCloudSync) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -654,6 +663,7 @@ fun CameraScreen(
                     }
                     publishing = true
                     uploadProgress = 0f
+                    musicPlayer.stop()
                     scope.launch {
                         vm.socialRepo.createReel(
                             author = myProfile,
@@ -689,7 +699,11 @@ fun CameraScreen(
                 Text(if (publishing) "Publishing…" else "Confirm & Publish Reel")
             }
             OutlinedButton(
-                onClick = { inPreviewMode = false },
+                onClick = {
+                    musicPlayer.stop()
+                    previewingTrack = null
+                    inPreviewMode = false
+                },
                 enabled = !publishing,
                 modifier = Modifier.fillMaxWidth().height(48.dp)
             ) {

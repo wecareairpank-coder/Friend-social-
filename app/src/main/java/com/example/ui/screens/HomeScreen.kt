@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,8 +39,11 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -47,6 +51,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -54,8 +59,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -82,6 +90,9 @@ import com.example.data.PostItem
 import com.example.data.StatusStory
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.media.BuiltInMusicLibrary
+import com.example.media.BuiltInMusicPicker
+import com.example.media.BuiltInMusicPlayer
 import com.example.media.compressImageUriToBase64
 import com.example.media.rememberBase64Image
 import com.example.ui.components.CenteredLoading
@@ -93,6 +104,7 @@ import com.example.ui.components.gradientForIndex
 import com.example.ui.theme.ChampagneGold
 import com.example.ui.theme.CrimsonAlert
 import com.example.ui.viewmodel.FriendSocialViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -103,7 +115,8 @@ fun HomeScreen(
     onOpenCamera: () -> Unit,
     onOpenMessages: () -> Unit,
     onOpenLive: () -> Unit,
-    onOpenReels: () -> Unit
+    onOpenReels: () -> Unit,
+    onOpenUserProfile: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -335,7 +348,12 @@ fun HomeScreen(
                                             .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to delete post") }
                                     }
                                 },
-                                onReport = { reportTargetPost = post }
+                                onReport = { reportTargetPost = post },
+                                onOpenAuthor = {
+                                    if (post.authorId != myProfile.userId) {
+                                        onOpenUserProfile(post.authorId)
+                                    }
+                                }
                             )
                         }
                     }
@@ -369,7 +387,7 @@ fun HomeScreen(
                         .onFailure { vm.emitMessage(it.localizedMessage ?: "Failed to publish post") }
                 }
             },
-            onPublishStory = { text, accent, privacy, thumbB64 ->
+            onPublishStory = { text, accent, privacy, thumbB64, musicTrack ->
                 scope.launch {
                     vm.socialRepo.createStatus(
                         myProfile,
@@ -377,7 +395,8 @@ fun HomeScreen(
                         text = text,
                         accentIndex = accent,
                         privacy = privacy,
-                        thumbnailBase64 = thumbB64
+                        thumbnailBase64 = thumbB64,
+                        musicTrack = musicTrack
                     )
                         .onSuccess {
                             showCreateSheet = false
@@ -398,6 +417,12 @@ fun HomeScreen(
             isMine = story.authorId == myProfile.userId,
             onViewed = {
                 scope.launch { vm.socialRepo.recordStatusView(story.id, myProfile.username) }
+            },
+            onOpenAuthor = {
+                if (story.authorId != myProfile.userId) {
+                    activeStatusViewer = null
+                    onOpenUserProfile(story.authorId)
+                }
             },
             onDelete = {
                 scope.launch {
@@ -437,7 +462,8 @@ private fun LuxuryPostCard(
     onLike: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
-    onReport: () -> Unit
+    onReport: () -> Unit,
+    onOpenAuthor: () -> Unit = {}
 ) {
     var likedLocal by remember(post.id) { mutableStateOf(false) }
     val postImage = rememberBase64Image(post.thumbnailBase64)
@@ -451,21 +477,28 @@ private fun LuxuryPostCard(
             .padding(horizontal = 16.dp, vertical = 8.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                LuxuryAvatar(
-                    name = post.authorName.ifBlank { post.authorUsername },
-                    imageUrl = authorAvatarUrl,
-                    avatarBase64 = authorAvatarBase64,
-                    size = 40.dp
-                )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(post.authorName.ifBlank { post.authorUsername }, style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "@${post.authorUsername} • ${formatRelativeTime(post.createdAt?.toDate()?.time ?: 0L)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f).clickable { onOpenAuthor() }
+                ) {
+                    LuxuryAvatar(
+                        name = post.authorName.ifBlank { post.authorUsername },
+                        imageUrl = authorAvatarUrl,
+                        avatarBase64 = authorAvatarBase64,
+                        size = 40.dp
                     )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(post.authorName.ifBlank { post.authorUsername }, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "@${post.authorUsername} • ${formatRelativeTime(post.createdAt?.toDate()?.time ?: 0L)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 if (isMine) {
                     IconButton(onClick = onDelete) {
@@ -549,7 +582,7 @@ private fun LuxuryPostCard(
 private fun CreatePostOrStorySheet(
     onDismiss: () -> Unit,
     onPublishPost: (String, Long, String) -> Unit,
-    onPublishStory: (String, Long, String, String) -> Unit
+    onPublishStory: (String, Long, String, String, String) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -558,7 +591,14 @@ private fun CreatePostOrStorySheet(
     var accent by remember { mutableLongStateOf(0L) }
     var privacy by remember { mutableStateOf("public") }
     var selectedImageBase64 by remember { mutableStateOf("") }
+    var selectedMusic by remember { mutableStateOf(BuiltInMusicLibrary.ORIGINAL_SOUND) }
+    var previewingTrack by remember { mutableStateOf<String?>(null) }
+    val musicPlayer = remember { BuiltInMusicPlayer(context) }
     val previewBitmap = rememberBase64Image(selectedImageBase64)
+
+    DisposableEffect(Unit) {
+        onDispose { musicPlayer.stop() }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -573,14 +613,21 @@ private fun CreatePostOrStorySheet(
         }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismissRequest = {
+        musicPlayer.stop()
+        onDismiss()
+    }) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("Create Moment", style = MaterialTheme.typography.headlineSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilterChip(selected = mode == "post", onClick = { mode = "post" }, label = { Text("Home Post") })
+                FilterChip(selected = mode == "post", onClick = {
+                    mode = "post"
+                    musicPlayer.stop()
+                    previewingTrack = null
+                }, label = { Text("Home Post") })
                 FilterChip(selected = mode == "story", onClick = { mode = "story" }, label = { Text("24h Story") })
             }
             if (previewBitmap != null) {
@@ -632,6 +679,20 @@ private fun CreatePostOrStorySheet(
                 }
             }
             if (mode == "story") {
+                BuiltInMusicPicker(
+                    selectedTrack = selectedMusic,
+                    previewingTrack = previewingTrack,
+                    onSelect = { selectedMusic = it },
+                    onTogglePreview = { trackId ->
+                        if (trackId == BuiltInMusicLibrary.ORIGINAL_SOUND || previewingTrack == trackId) {
+                            musicPlayer.stop()
+                            previewingTrack = null
+                        } else {
+                            previewingTrack = trackId
+                            scope.launch { musicPlayer.playTrack(trackId, volume = 0.65f, muted = false) }
+                        }
+                    }
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilterChip(selected = privacy == "public", onClick = { privacy = "public" }, label = { Text("Public") })
                     FilterChip(selected = privacy == "followers", onClick = { privacy = "followers" }, label = { Text("Followers Only") })
@@ -641,8 +702,9 @@ private fun CreatePostOrStorySheet(
                 onClick = {
                     val caption = text.ifBlank { if (selectedImageBase64.isNotBlank()) "Shared a photo" else "" }
                     if (caption.isBlank()) return@Button
+                    musicPlayer.stop()
                     if (mode == "post") onPublishPost(caption, accent, selectedImageBase64)
-                    else onPublishStory(caption, accent, privacy, selectedImageBase64)
+                    else onPublishStory(caption, accent, privacy, selectedImageBase64, selectedMusic)
                 },
                 enabled = text.isNotBlank() || selectedImageBase64.isNotBlank(),
                 modifier = Modifier.fillMaxWidth().height(50.dp).testTag("publish_moment_button")
@@ -661,20 +723,70 @@ private fun StatusViewerDialog(
     authorAvatarBase64: String,
     isMine: Boolean,
     onViewed: () -> Unit,
+    onOpenAuthor: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    val musicPlayer = remember { BuiltInMusicPlayer(context) }
+    var muted by remember { mutableStateOf(false) }
+    var paused by remember { mutableStateOf(false) }
+    var progress by remember(story.id) { mutableFloatStateOf(0f) }
+    val hasMusic = story.musicTrack.isNotBlank() && story.musicTrack != BuiltInMusicLibrary.ORIGINAL_SOUND
+
     LaunchedEffect(story.id) { onViewed() }
+
+    // Play built-in status music automatically if attached
+    LaunchedEffect(story.id, story.musicTrack, muted, paused) {
+        if (hasMusic && !paused) {
+            musicPlayer.playTrack(story.musicTrack, volume = 0.65f, muted = muted)
+        } else {
+            musicPlayer.setMuted(true)
+        }
+    }
+
+    // Auto-close story cleanly after 7 seconds (hold anywhere on screen to pause)
+    LaunchedEffect(story.id, paused) {
+        val totalMs = 7000f
+        val stepMs = 50L
+        while (progress < 1f) {
+            if (!paused) {
+                delay(stepMs)
+                progress = (progress + (stepMs / totalMs)).coerceAtMost(1f)
+            } else {
+                delay(80L)
+            }
+        }
+        musicPlayer.stop()
+        onDismiss()
+    }
+
+    DisposableEffect(story.id) {
+        onDispose { musicPlayer.stop() }
+    }
+
     val storyImg = rememberBase64Image(story.thumbnailBase64)
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            musicPlayer.stop()
+            onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(gradientForIndex(story.accentIndex))
+                .pointerInput(story.id) {
+                    detectTapGestures(
+                        onPress = {
+                            paused = true
+                            tryAwaitRelease()
+                            paused = false
+                        }
+                    )
+                }
         ) {
             if (storyImg != null) {
                 Image(
@@ -685,33 +797,67 @@ private fun StatusViewerDialog(
                 )
                 Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
             }
-            Row(
-                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically
+
+            Column(
+                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                LuxuryAvatar(
-                    name = story.authorName.ifBlank { story.authorUsername },
-                    imageUrl = authorAvatarUrl,
-                    avatarBase64 = authorAvatarBase64,
-                    size = 40.dp,
-                    ringActive = true
+                // Auto-close progress bar
+                LinearProgressIndicator(
+                    progress = { progress },
+                    color = ChampagneGold,
+                    trackColor = Color.White.copy(alpha = 0.35f),
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp))
                 )
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("@${story.authorUsername}", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                    Text(
-                        "${story.privacy.replaceFirstChar { it.uppercase() }} • ${formatRelativeTime(story.createdAt?.toDate()?.time ?: 0L)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.72f)
-                    )
-                }
-                if (isMine) {
-                    IconButton(onClick = onDelete) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete status", tint = Color.White)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f).clickable {
+                            musicPlayer.stop()
+                            onOpenAuthor()
+                        }
+                    ) {
+                        LuxuryAvatar(
+                            name = story.authorName.ifBlank { story.authorUsername },
+                            imageUrl = authorAvatarUrl,
+                            avatarBase64 = authorAvatarBase64,
+                            size = 40.dp,
+                            ringActive = true
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("@${story.authorUsername}", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                            Text(
+                                "${story.privacy.replaceFirstChar { it.uppercase() }} • ${formatRelativeTime(story.createdAt?.toDate()?.time ?: 0L)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.72f)
+                            )
+                        }
                     }
-                }
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Close status", tint = Color.White)
+                    if (hasMusic) {
+                        IconButton(onClick = { muted = !muted }) {
+                            Icon(
+                                if (muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                contentDescription = "Toggle status music",
+                                tint = ChampagneGold
+                            )
+                        }
+                    }
+                    if (isMine) {
+                        IconButton(onClick = {
+                            musicPlayer.stop()
+                            onDelete()
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete status", tint = Color.White)
+                        }
+                    }
+                    IconButton(onClick = {
+                        musicPlayer.stop()
+                        onDismiss()
+                    }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close status", tint = Color.White)
+                    }
                 }
             }
 
@@ -722,17 +868,35 @@ private fun StatusViewerDialog(
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .align(if (storyImg != null) Alignment.BottomCenter else Alignment.Center)
-                        .padding(horizontal = 24.dp, vertical = if (storyImg != null) 64.dp else 24.dp)
+                        .padding(horizontal = 24.dp, vertical = if (storyImg != null) 88.dp else 24.dp)
                 )
             }
 
-            Row(
+            Column(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(Icons.Default.Visibility, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("${story.viewsCount} views", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                if (hasMusic) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.MusicNote, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(14.dp))
+                            Text(story.musicTrack, color = ChampagneGold, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Visibility, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("${story.viewsCount} views • ${if (paused) "Paused" else "Auto-closing"}", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
     }

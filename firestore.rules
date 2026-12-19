@@ -130,6 +130,7 @@ service cloud.firestore {
              optStr(data, 'contentText', 300) &&
              optStr(data, 'thumbnailBase64', 220000) &&
              optStr(data, 'privacy', 20) &&
+             optStr(data, 'musicTrack', 120) &&
              (!('accentIndex' in data) || (data.accentIndex is int && data.accentIndex >= 0 && data.accentIndex <= 10)) &&
              (!('viewsCount' in data) || (data.viewsCount is int && data.viewsCount >= 0)) &&
              data.status in ['active', 'deleted'] &&
@@ -179,6 +180,10 @@ service cloud.firestore {
              optStr(data, 'calleeName', 80) &&
              data.callType in ['voice', 'video'] &&
              data.status in ['ringing', 'accepted', 'rejected', 'ended', 'missed'] &&
+             optStr(data, 'offerSdp', 24000) &&
+             optStr(data, 'offerType', 20) &&
+             optStr(data, 'answerSdp', 24000) &&
+             optStr(data, 'answerType', 20) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -505,8 +510,20 @@ service cloud.firestore {
                        incoming().calleeId == existing().calleeId &&
                        incoming().memberUids == existing().memberUids &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'offerSdp', 'offerType', 'answerSdp', 'answerType', 'updatedAt']);
       allow delete: if isValidId(callId) && isAdmin();
+
+      match /candidates/{candId} {
+        allow get, list: if isSignedIn() && request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.memberUids;
+        allow create: if isValidId(candId) && isSignedIn() &&
+                         incoming().senderId == request.auth.uid &&
+                         request.auth.uid in get(/databases/$(database)/documents/calls/$(callId)).data.memberUids &&
+                         incoming().candidate is string && incoming().candidate.size() >= 1 && incoming().candidate.size() <= 2000 &&
+                         optStr(incoming(), 'sdpMid', 64) &&
+                         (!('sdpMLineIndex' in incoming()) || incoming().sdpMLineIndex is int) &&
+                         isValidTimestamp(incoming().createdAt);
+        allow delete: if isAdmin();
+      }
     }
 
     match /live_streams/{streamId} {

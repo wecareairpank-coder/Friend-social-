@@ -744,7 +744,8 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
         text: String,
         accentIndex: Long,
         privacy: String,
-        thumbnailBase64: String = ""
+        thumbnailBase64: String = "",
+        musicTrack: String = ""
     ): Result<Unit> {
         val uid = requireUserId()
         return try {
@@ -757,6 +758,7 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
                     "kind" to if (kind in setOf("text", "photo", "video")) kind else "text",
                     "contentText" to text.trim().take(300),
                     "thumbnailBase64" to thumbnailBase64.take(210_000),
+                    "musicTrack" to musicTrack.trim().take(120),
                     "accentIndex" to accentIndex.coerceIn(0L, 10L),
                     "privacy" to privacy,
                     "viewsCount" to 0L,
@@ -1109,6 +1111,54 @@ class FriendSocialRepository(private val db: FirebaseFirestore) {
             Result.failure(e)
         }
     }
+
+    suspend fun saveCallOffer(callId: String, sdp: String, type: String): Result<Unit> = runCatching {
+        requireUserId()
+        db.collection("calls").document(callId).update(
+            mapOf(
+                "offerSdp" to sdp.take(23_500),
+                "offerType" to type.take(20),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+    }
+
+    suspend fun saveCallAnswer(callId: String, sdp: String, type: String): Result<Unit> = runCatching {
+        requireUserId()
+        db.collection("calls").document(callId).update(
+            mapOf(
+                "answerSdp" to sdp.take(23_500),
+                "answerType" to type.take(20),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+    }
+
+    suspend fun addIceCandidate(
+        callId: String,
+        candidate: String,
+        sdpMid: String,
+        sdpMLineIndex: Int
+    ): Result<Unit> = runCatching {
+        val uid = requireUserId()
+        db.collection("calls").document(callId).collection("candidates").document().set(
+            mapOf(
+                "senderId" to uid,
+                "candidate" to candidate.take(1950),
+                "sdpMid" to sdpMid.take(64),
+                "sdpMLineIndex" to sdpMLineIndex,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+    }
+
+    fun observeIceCandidates(callId: String): Flow<List<IceCandidatePayload>> =
+        db.collection("calls").document(callId).collection("candidates").snapshots()
+            .map { snap -> snap.toObjects(IceCandidatePayload::class.java, estimate()) }
+
+    fun observeCallSession(callId: String): Flow<CallSession?> =
+        db.collection("calls").document(callId).snapshots()
+            .map { snap -> if (snap.exists()) snap.toObject(CallSession::class.java, estimate()) else null }
 
     // --- Live Streaming ---
     fun observeLiveStreams(): Flow<List<LiveStream>> =

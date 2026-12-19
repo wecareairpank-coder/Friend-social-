@@ -1,9 +1,14 @@
 package com.example
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -45,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -59,6 +65,8 @@ import com.example.data.FriendSocialRepository
 import com.example.data.SponsorshipAdminRepository
 import com.example.data.ThemePreferences
 import com.example.data.UiState
+import com.example.media.AppSoundPlayer
+import com.example.media.LocalNotificationHelper
 import com.example.ui.components.CenteredLoading
 import com.example.ui.screens.ActiveCallOverlay
 import com.example.ui.screens.AdminPanelScreen
@@ -72,6 +80,7 @@ import com.example.ui.screens.ReelsScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsSupportScreen
 import com.example.ui.screens.SponsorshipScreen
+import com.example.ui.screens.UserProfileScreen
 import com.example.ui.theme.FriendSocialTheme
 import com.example.ui.viewmodel.FriendSocialViewModel
 import com.google.firebase.Firebase
@@ -98,6 +107,7 @@ private sealed interface SubRoute {
     data object None : SubRoute
     data class Camera(val openGallery: Boolean = false) : SubRoute
     data class Messages(val initialChatId: String? = null) : SubRoute
+    data class UserProfile(val userId: String) : SubRoute
     data object Live : SubRoute
     data object Sponsorship : SubRoute
     data object SettingsSupport : SubRoute
@@ -194,10 +204,65 @@ private fun AuthenticatedFriendSocialShell(
     )
 
     val profileState by vm.myProfile.collectAsStateWithLifecycle()
+    val privateInfo by vm.myPrivateInfo.collectAsStateWithLifecycle()
     val notifications by vm.notifications.collectAsStateWithLifecycle()
     val calls by vm.calls.collectAsStateWithLifecycle()
     val activeUsers by vm.activeUsers.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val soundPlayer = remember { AppSoundPlayer(context) }
+
+    val notificationsEnabled = privateInfo?.notificationsEnabled ?: true
+    val soundEnabled = privateInfo?.soundEnabled ?: true
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    // Create notification channels and ask permission once on Android 13+
+    LaunchedEffect(Unit) {
+        LocalNotificationHelper.ensureChannels(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { soundPlayer.release() }
+    }
+
+    // Track already-seen notifications so only newly arriving alerts pop sound + OS notification
+    var initializedNotifs by remember(currentUserId) { mutableStateOf(false) }
+    val seenNotifIds = remember(currentUserId) { mutableSetOf<String>() }
+    LaunchedEffect(notifications, notificationsEnabled, soundEnabled) {
+        if (!initializedNotifs) {
+            notifications.forEach { seenNotifIds.add(it.id) }
+            initializedNotifs = true
+            return@LaunchedEffect
+        }
+        val fresh = notifications.filter { !it.read && seenNotifIds.add(it.id) }
+        for (item in fresh) {
+            if (item.actorId == currentUserId) continue
+            if (item.kind == "call") continue // Call overlay handles ringing + call notification
+            if (soundEnabled) {
+                soundPlayer.playMessageReceived()
+            }
+            if (notificationsEnabled) {
+                LocalNotificationHelper.showActivityNotification(
+                    context = context,
+                    id = item.id.hashCode(),
+                    title = item.title.ifBlank { "Friend Social" },
+                    body = item.body,
+                    playSound = soundEnabled
+                )
+            }
+        }
+    }
 
     var selectedTab by remember { mutableStateOf(MainTab.HOME) }
     var subRoute by remember { mutableStateOf<SubRoute>(SubRoute.None) }
@@ -293,7 +358,22 @@ private fun AuthenticatedFriendSocialShell(
                                     vm = vm,
                                     myProfile = myProfile,
                                     initialChatId = sr.initialChatId,
+                                    soundEnabled = soundEnabled,
                                     onBack = { subRoute = SubRoute.None },
+                                    onStartCall = { target, type ->
+                                        scope.launch {
+                                            vm.socialRepo.startCall(myProfile, target, type)
+                                                .onFailure { vm.emitMessage(it.localizedMessage ?: "Call failed") }
+                                        }
+                                    },
+                                    onOpenUserProfile = { uid -> subRoute = SubRoute.UserProfile(uid) }
+                                )
+                                is SubRoute.UserProfile -> UserProfileScreen(
+                                    vm = vm,
+                                    myProfile = myProfile,
+                                    targetUserId = sr.userId,
+                                    onBack = { subRoute = SubRoute.None },
+                                    onOpenChatWith = { chatId -> subRoute = SubRoute.Messages(chatId) },
                                     onStartCall = { target, type ->
                                         scope.launch {
                                             vm.socialRepo.startCall(myProfile, target, type)
@@ -315,7 +395,8 @@ private fun AuthenticatedFriendSocialShell(
                                     vm = vm,
                                     myProfile = myProfile,
                                     onBack = { subRoute = SubRoute.None },
-                                    onDeactivated = signOutAction
+                                    onDeactivated = signOutAction,
+                                    onOpenUserProfile = { uid -> subRoute = SubRoute.UserProfile(uid) }
                                 )
                                 SubRoute.AdminPanel -> AdminPanelScreen(
                                     vm = vm,
@@ -328,7 +409,8 @@ private fun AuthenticatedFriendSocialShell(
                                         onOpenCamera = { subRoute = SubRoute.Camera(false) },
                                         onOpenMessages = { subRoute = SubRoute.Messages() },
                                         onOpenLive = { subRoute = SubRoute.Live },
-                                        onOpenReels = { selectedTab = MainTab.REELS }
+                                        onOpenReels = { selectedTab = MainTab.REELS },
+                                        onOpenUserProfile = { uid -> subRoute = SubRoute.UserProfile(uid) }
                                     )
                                     MainTab.SEARCH -> SearchScreen(
                                         vm = vm,
@@ -339,17 +421,20 @@ private fun AuthenticatedFriendSocialShell(
                                                 vm.socialRepo.startCall(myProfile, target, type)
                                                     .onFailure { vm.emitMessage(it.localizedMessage ?: "Call failed") }
                                             }
-                                        }
+                                        },
+                                        onOpenUserProfile = { uid -> subRoute = SubRoute.UserProfile(uid) }
                                     )
                                     MainTab.REELS -> ReelsScreen(
                                         vm = vm,
                                         myProfile = myProfile,
                                         onOpenCamera = { subRoute = SubRoute.Camera(false) },
-                                        onOpenGallery = { subRoute = SubRoute.Camera(true) }
+                                        onOpenGallery = { subRoute = SubRoute.Camera(true) },
+                                        onOpenUserProfile = { uid -> subRoute = SubRoute.UserProfile(uid) }
                                     )
                                     MainTab.ALERTS -> NotificationsScreen(
                                         vm = vm,
-                                        myProfile = myProfile
+                                        myProfile = myProfile,
+                                        onOpenUserProfile = { uid -> subRoute = SubRoute.UserProfile(uid) }
                                     )
                                     MainTab.PROFILE -> ProfileScreen(
                                         vm = vm,
@@ -366,7 +451,7 @@ private fun AuthenticatedFriendSocialShell(
                         }
                     }
 
-                    // Global Real-time Call Signaling Overlay
+                    // Global Real-time WebRTC Voice & Video Call Overlay
                     if (activeCall != null) {
                         val otherUid = if (activeCall.callerId == currentUserId) activeCall.calleeId else activeCall.callerId
                         val otherUser = activeUsers.firstOrNull { it.userId == otherUid }
@@ -374,6 +459,8 @@ private fun AuthenticatedFriendSocialShell(
                             ActiveCallOverlay(
                                 call = activeCall,
                                 myUserId = currentUserId,
+                                repository = vm.socialRepo,
+                                soundEnabled = soundEnabled,
                                 otherAvatarUrl = otherUser?.avatarUrl.orEmpty(),
                                 otherAvatarBase64 = otherUser?.avatarBase64.orEmpty(),
                                 onAccept = { scope.launch { vm.socialRepo.updateCallStatus(activeCall.id, "accepted") } },

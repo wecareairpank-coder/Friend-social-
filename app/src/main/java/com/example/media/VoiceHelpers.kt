@@ -143,8 +143,12 @@ class VoiceNotePlayer(private val context: Context) {
             val cacheDir = File(context.cacheDir, "voice_notes").apply { mkdirs() }
             val file = File(cacheDir, "play_${messageId}.m4a")
             if (!file.exists() || file.length() == 0L) {
-                val bytes = Base64.decode(base64, Base64.NO_WRAP)
+                val bytes = Base64.decode(base64, Base64.DEFAULT)
                 FileOutputStream(file).use { it.write(bytes) }
+            }
+            if (!file.exists() || file.length() == 0L) {
+                onError("Voice message file is empty.")
+                return
             }
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
@@ -154,12 +158,14 @@ class VoiceNotePlayer(private val context: Context) {
                         .build()
                 )
                 setDataSource(file.absolutePath)
+                setVolume(1.0f, 1.0f)
                 setOnPreparedListener { start() }
                 setOnCompletionListener {
                     stop()
                     onCompletion()
                 }
                 setOnErrorListener { _, _, _ ->
+                    try { file.delete() } catch (_: Exception) {}
                     stop()
                     onError("Unable to play voice message.")
                     true
@@ -186,16 +192,20 @@ class VoiceNotePlayer(private val context: Context) {
     fun currentMessageId(): String? = activeId
 
     fun stop() {
-        try {
-            player?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            player?.release()
-        } catch (_: Exception) {
-        }
+        val mp = player
         player = null
         activeId = null
+        if (mp != null) {
+            try {
+                if (mp.isPlaying) mp.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                mp.reset()
+                mp.release()
+            } catch (_: Exception) {
+            }
+        }
     }
 }
 

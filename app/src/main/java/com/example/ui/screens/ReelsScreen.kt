@@ -56,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -81,6 +82,8 @@ import com.example.data.FeedReelEntry
 import com.example.data.ReelItem
 import com.example.data.UiState
 import com.example.data.UserProfile
+import com.example.media.BuiltInMusicLibrary
+import com.example.media.BuiltInMusicPlayer
 import com.example.media.CameraFilters
 import com.example.media.VideoPlayerSurface
 import com.example.media.rememberBase64Image
@@ -104,7 +107,8 @@ fun ReelsScreen(
     vm: FriendSocialViewModel,
     myProfile: UserProfile,
     onOpenCamera: () -> Unit,
-    onOpenGallery: () -> Unit = onOpenCamera
+    onOpenGallery: () -> Unit = onOpenCamera,
+    onOpenUserProfile: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -241,6 +245,23 @@ fun ReelsScreen(
                         resolvedVideoSource = file?.absolutePath
                         loadingVideo = false
                     }
+                }
+
+                // Play selected Friend Social built-in music softly when Reel is active
+                val reelMusicPlayer = remember(reel.id) { BuiltInMusicPlayer(context) }
+                val hasBuiltInMusic = reel.musicTrack.isNotBlank() &&
+                    reel.musicTrack != BuiltInMusicLibrary.ORIGINAL_SOUND &&
+                    BuiltInMusicLibrary.findById(reel.musicTrack) != null
+
+                LaunchedEffect(isCurrentPage, paused, globalMuted, reel.musicTrack) {
+                    if (isCurrentPage && !paused && hasBuiltInMusic) {
+                        reelMusicPlayer.playTrack(reel.musicTrack, volume = 0.50f, muted = globalMuted)
+                    } else {
+                        reelMusicPlayer.setMuted(true)
+                    }
+                }
+                DisposableEffect(reel.id) {
+                    onDispose { reelMusicPlayer.stop() }
                 }
 
                 // Qualified Unique View Tracker for Sponsored Reels
@@ -462,19 +483,26 @@ fun ReelsScreen(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            LuxuryAvatar(
-                                name = reel.authorName.ifBlank { reel.authorUsername },
-                                imageUrl = creatorProfile?.avatarUrl.orEmpty(),
-                                avatarBase64 = creatorProfile?.avatarBase64.orEmpty(),
-                                size = 38.dp,
-                                ringActive = true
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                "@${reel.authorUsername}",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.clickable {
+                                    if (!isOwnReel) onOpenUserProfile(reel.authorId)
+                                }
+                            ) {
+                                LuxuryAvatar(
+                                    name = reel.authorName.ifBlank { reel.authorUsername },
+                                    imageUrl = creatorProfile?.avatarUrl.orEmpty(),
+                                    avatarBase64 = creatorProfile?.avatarBase64.orEmpty(),
+                                    size = 38.dp,
+                                    ringActive = true
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    "@${reel.authorUsername}",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                            }
                             if (campaign != null) {
                                 Spacer(Modifier.width(6.dp))
                                 Icon(Icons.Default.Verified, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(16.dp))
