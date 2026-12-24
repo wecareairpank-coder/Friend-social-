@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Friend Social"
+rootProject.name = "AdClip Studio"
 
 include(":app")

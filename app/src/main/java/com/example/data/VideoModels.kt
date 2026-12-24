@@ -1,0 +1,241 @@
+package com.example.data
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+enum class VideoAspectRatio(
+    val label: String,
+    val subtitle: String,
+    val width: Int,
+    val height: Int
+) {
+    REELS_9_16("9:16", "Reels / TikTok", 720, 1280),
+    SQUARE_1_1("1:1", "Feed / Post", 720, 720),
+    WIDE_16_9("16:9", "YouTube / Wide", 1280, 720);
+
+    val floatRatio: Float get() = width.toFloat() / height.toFloat()
+}
+
+enum class VideoStyle(
+    val label: String,
+    val bgTopHex: Long,
+    val bgBottomHex: Long,
+    val accentHex: Long,
+    val secondaryHex: Long,
+    val cardHex: Long,
+    val textHex: Long,
+    val isLight: Boolean = false
+) {
+    LUXURY_DARK(
+        label = "Luxury Dark",
+        bgTopHex = 0xFF10131C,
+        bgBottomHex = 0xFF07090F,
+        accentHex = 0xFFF5C451,
+        secondaryHex = 0xFFFF7A18,
+        cardHex = 0xFF1A2030,
+        textHex = 0xFFFFFFFF
+    ),
+    VIBRANT_POP(
+        label = "Vibrant Pop",
+        bgTopHex = 0xFF28102B,
+        bgBottomHex = 0xFF0E1428,
+        accentHex = 0xFFFF3D68,
+        secondaryHex = 0xFFFFB703,
+        cardHex = 0xFF231936,
+        textHex = 0xFFFFFFFF
+    ),
+    WARM_STUDIO(
+        label = "Warm Studio",
+        bgTopHex = 0xFF261A14,
+        bgBottomHex = 0xFF100B09,
+        accentHex = 0xFFFF7A18,
+        secondaryHex = 0xFFF6D365,
+        cardHex = 0xFF2B1F1A,
+        textHex = 0xFFFFFFFF
+    ),
+    CYBER_GLOW(
+        label = "Cyber Glow",
+        bgTopHex = 0xFF071B2B,
+        bgBottomHex = 0xFF0B0E1D,
+        accentHex = 0xFF22D3EE,
+        secondaryHex = 0xFFA855F7,
+        cardHex = 0xFF122338,
+        textHex = 0xFFFFFFFF
+    ),
+    MINIMAL_CLEAN(
+        label = "Minimal Clean",
+        bgTopHex = 0xFFF4F6FA,
+        bgBottomHex = 0xFFE3E8F2,
+        accentHex = 0xFF111827,
+        secondaryHex = 0xFFFF5A36,
+        cardHex = 0xFFFFFFFF,
+        textHex = 0xFF111827,
+        isLight = true
+    )
+}
+
+enum class MusicMood(val label: String, val bpm: Int) {
+    UPBEAT("Upbeat Beat", 118),
+    LUXURY("Luxury Chill", 88),
+    CINEMATIC("Cinematic", 96),
+    MODERN_POP("Modern Pop", 124),
+    SILENT("No Music", 0)
+}
+
+enum class MotionType(val apiKey: String, val label: String) {
+    ZOOM_IN("zoom_in", "Zoom In"),
+    ZOOM_OUT("zoom_out", "Zoom Out"),
+    PAN_LEFT("pan_left", "Pan Left"),
+    PAN_RIGHT("pan_right", "Pan Right"),
+    FLOAT_UP("float_up", "Float Up"),
+    KEN_BURNS("ken_burns", "Ken Burns");
+
+    companion object {
+        fun fromKey(key: String?): MotionType =
+            entries.firstOrNull { it.apiKey.equals(key?.trim(), ignoreCase = true) } ?: ZOOM_IN
+    }
+}
+
+enum class TransitionType(val apiKey: String, val label: String) {
+    FADE("fade", "Fade"),
+    SLIDE_LEFT("slide_left", "Slide"),
+    ZOOM_POP("zoom_pop", "Zoom Pop");
+
+    companion object {
+        fun fromKey(key: String?): TransitionType =
+            entries.firstOrNull { it.apiKey.equals(key?.trim(), ignoreCase = true) } ?: FADE
+    }
+}
+
+enum class ScriptLanguage(val label: String, val promptDirective: String) {
+    AUTO("Auto", "Match the exact language used in the user's product description."),
+    BANGLISH("Banglish", "Write all headlines, subtitles, badges, and narration in natural Banglish (Bengali written in English letters)."),
+    BANGLA("বাংলা", "Write all headlines, subtitles, badges, and narration in natural Bengali (বাংলা script)."),
+    ENGLISH("English", "Write all headlines, subtitles, badges, and narration in crisp persuasive English."),
+    HINDI("हिन्दी", "Write all headlines, subtitles, badges, and narration in natural Hindi.")
+}
+
+data class VideoScene(
+    val id: String = UUID.randomUUID().toString(),
+    val durationSec: Int = 5,
+    val headline: String = "",
+    val subtitle: String = "",
+    val badge: String = "",
+    val narration: String = "",
+    val motion: MotionType = MotionType.ZOOM_IN,
+    val transition: TransitionType = TransitionType.FADE,
+    val photoIndex: Int = 0
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("durationSec", durationSec)
+        put("headline", headline)
+        put("subtitle", subtitle)
+        put("badge", badge)
+        put("narration", narration)
+        put("motion", motion.apiKey)
+        put("transition", transition.apiKey)
+        put("photoIndex", photoIndex)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): VideoScene = VideoScene(
+            id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+            durationSec = obj.optInt("durationSec", 5).coerceIn(2, 10),
+            headline = obj.optString("headline"),
+            subtitle = obj.optString("subtitle"),
+            badge = obj.optString("badge"),
+            narration = obj.optString("narration"),
+            motion = MotionType.fromKey(obj.optString("motion")),
+            transition = TransitionType.fromKey(obj.optString("transition")),
+            photoIndex = obj.optInt("photoIndex", 0).coerceAtLeast(0)
+        )
+    }
+}
+
+data class VideoProject(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val productName: String,
+    val userPrompt: String,
+    val priceOffer: String,
+    val ctaText: String,
+    val targetDurationSec: Int,
+    val aspectRatio: VideoAspectRatio,
+    val style: VideoStyle,
+    val musicMood: MusicMood,
+    val musicVolume: Float = 0.72f,
+    val language: ScriptLanguage = ScriptLanguage.AUTO,
+    val photoPaths: List<String> = emptyList(),
+    val scenes: List<VideoScene> = emptyList(),
+    val videoPath: String? = null,
+    val thumbnailPath: String? = null,
+    val createdAtMs: Long = System.currentTimeMillis()
+) {
+    val totalSceneDurationSec: Int get() = scenes.sumOf { it.durationSec }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("title", title)
+        put("productName", productName)
+        put("userPrompt", userPrompt)
+        put("priceOffer", priceOffer)
+        put("ctaText", ctaText)
+        put("targetDurationSec", targetDurationSec)
+        put("aspectRatio", aspectRatio.name)
+        put("style", style.name)
+        put("musicMood", musicMood.name)
+        put("musicVolume", musicVolume.toDouble())
+        put("language", language.name)
+        put("photoPaths", JSONArray().apply { photoPaths.forEach { put(it) } })
+        put("scenes", JSONArray().apply { scenes.forEach { put(it.toJson()) } })
+        put("videoPath", videoPath ?: "")
+        put("thumbnailPath", thumbnailPath ?: "")
+        put("createdAtMs", createdAtMs)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): VideoProject {
+            val photos = mutableListOf<String>()
+            val photoArr = obj.optJSONArray("photoPaths")
+            if (photoArr != null) {
+                for (i in 0 until photoArr.length()) {
+                    val p = photoArr.optString(i)
+                    if (p.isNotBlank()) photos.add(p)
+                }
+            }
+            val sceneList = mutableListOf<VideoScene>()
+            val sceneArr = obj.optJSONArray("scenes")
+            if (sceneArr != null) {
+                for (i in 0 until sceneArr.length()) {
+                    val s = sceneArr.optJSONObject(i) ?: continue
+                    sceneList.add(VideoScene.fromJson(s))
+                }
+            }
+            return VideoProject(
+                id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                title = obj.optString("title", "Product Video"),
+                productName = obj.optString("productName"),
+                userPrompt = obj.optString("userPrompt"),
+                priceOffer = obj.optString("priceOffer"),
+                ctaText = obj.optString("ctaText"),
+                targetDurationSec = obj.optInt("targetDurationSec", 25).coerceIn(20, 30),
+                aspectRatio = VideoAspectRatio.entries.firstOrNull { it.name == obj.optString("aspectRatio") }
+                    ?: VideoAspectRatio.REELS_9_16,
+                style = VideoStyle.entries.firstOrNull { it.name == obj.optString("style") }
+                    ?: VideoStyle.LUXURY_DARK,
+                musicMood = MusicMood.entries.firstOrNull { it.name == obj.optString("musicMood") }
+                    ?: MusicMood.UPBEAT,
+                musicVolume = obj.optDouble("musicVolume", 0.72).toFloat().coerceIn(0f, 1f),
+                language = ScriptLanguage.entries.firstOrNull { it.name == obj.optString("language") }
+                    ?: ScriptLanguage.AUTO,
+                photoPaths = photos,
+                scenes = sceneList,
+                videoPath = obj.optString("videoPath").takeIf { it.isNotBlank() },
+                thumbnailPath = obj.optString("thumbnailPath").takeIf { it.isNotBlank() },
+                createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis())
+            )
+        }
+    }
+}

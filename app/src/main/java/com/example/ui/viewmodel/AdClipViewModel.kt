@@ -1,0 +1,453 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.StoryboardAiService
+import com.example.data.MotionType
+import com.example.data.MusicMood
+import com.example.data.ProjectRepository
+import com.example.data.ScriptLanguage
+import com.example.data.TransitionType
+import com.example.data.VideoAspectRatio
+import com.example.data.VideoProject
+import com.example.data.VideoScene
+import com.example.data.VideoStyle
+import com.example.video.MediaExportHelper
+import com.example.video.ProductVideoRenderer
+import com.example.video.RenderProgressUpdate
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+private const val TAG = "AdClipViewModel"
+
+enum class StudioTab(val label: String) {
+    CREATE("Studio"),
+    STORYBOARD("Scenes"),
+    LIBRARY("Videos")
+}
+
+sealed interface AiDirectorState {
+    data object Idle : AiDirectorState
+    data object Generating : AiDirectorState
+    data class Error(val message: String) : AiDirectorState
+}
+
+sealed interface RenderState {
+    data object Idle : RenderState
+    data class Rendering(val update: RenderProgressUpdate) : RenderState
+    data class Completed(val project: VideoProject) : RenderState
+    data class Error(val message: String) : RenderState
+}
+
+data class StudioDraft(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "",
+    val productName: String = "",
+    val userPrompt: String = "",
+    val priceOffer: String = "",
+    val ctaText: String = "Order Now",
+    val targetDurationSec: Int = 25,
+    val aspectRatio: VideoAspectRatio = VideoAspectRatio.REELS_9_16,
+    val style: VideoStyle = VideoStyle.LUXURY_DARK,
+    val musicMood: MusicMood = MusicMood.UPBEAT,
+    val musicVolume: Float = 0.72f,
+    val language: ScriptLanguage = ScriptLanguage.AUTO,
+    val photoPaths: List<String> = emptyList(),
+    val scenes: List<VideoScene> = emptyList(),
+    val existingVideoPath: String? = null,
+    val existingThumbPath: String? = null
+) {
+    val totalSceneDurationSec: Int get() = scenes.sumOf { it.durationSec }
+    val canGenerate: Boolean get() = photoPaths.isNotEmpty() && userPrompt.isNotBlank()
+    val canRender: Boolean get() = photoPaths.isNotEmpty() && scenes.isNotEmpty()
+}
+
+class AdClipViewModel(application: Application) : AndroidViewModel(application) {
+    val repository = ProjectRepository(application)
+    private val aiService = StoryboardAiService()
+    private val renderer = ProductVideoRenderer(application, repository)
+
+    private val _activeTab = MutableStateFlow(StudioTab.CREATE)
+    val activeTab: StateFlow<StudioTab> = _activeTab.asStateFlow()
+
+    private val _draft = MutableStateFlow(StudioDraft())
+    val draft: StateFlow<StudioDraft> = _draft.asStateFlow()
+
+    private val _aiState = MutableStateFlow<AiDirectorState>(AiDirectorState.Idle)
+    val aiState: StateFlow<AiDirectorState> = _aiState.asStateFlow()
+
+    private val _renderState = MutableStateFlow<RenderState>(RenderState.Idle)
+    val renderState: StateFlow<RenderState> = _renderState.asStateFlow()
+
+    private val _projects = MutableStateFlow<List<VideoProject>>(emptyList())
+    val projects: StateFlow<List<VideoProject>> = _projects.asStateFlow()
+
+    private val _playingProject = MutableStateFlow<VideoProject?>(null)
+    val playingProject: StateFlow<VideoProject?> = _playingProject.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private var renderJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            _projects.value = repository.loadProjects()
+        }
+    }
+
+    fun selectTab(tab: StudioTab) {
+        _activeTab.value = tab
+    }
+
+    fun openPlayer(project: VideoProject) {
+        _playingProject.value = project
+    }
+
+    fun closePlayer() {
+        _playingProject.value = null
+    }
+
+    fun dismissAiError() {
+        if (_aiState.value is AiDirectorState.Error) {
+            _aiState.value = AiDirectorState.Idle
+        }
+    }
+
+    fun dismissRenderState() {
+        if (_renderState.value !is RenderState.Rendering) {
+            _renderState.value = RenderState.Idle
+        }
+    }
+
+    fun cancelRender() {
+        renderJob?.cancel()
+        renderJob = null
+        _renderState.value = RenderState.Idle
+        _messages.tryEmit("Video rendering cancelled.")
+    }
+
+    fun addProductPhotos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val current = _draft.value.photoPaths
+            val remainingSlots = (3 - current.size).coerceAtLeast(0)
+            if (remainingSlots == 0) {
+                _messages.tryEmit("Maximum 3 product photos per video.")
+                return@launch
+            }
+            val imported = mutableListOf<String>()
+            for (uri in uris.take(remainingSlots)) {
+                try {
+                    imported.add(repository.importProductPhoto(uri))
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to import photo $uri", e)
+                    _messages.tryEmit("Could not read one of the selected photos.")
+                }
+            }
+            if (imported.isNotEmpty()) {
+                _draft.update { it.copy(photoPaths = (it.photoPaths + imported).take(3)) }
+            }
+        }
+    }
+
+    fun removePhotoAt(index: Int) {
+        _draft.update { current ->
+            val updated = current.photoPaths.toMutableList().apply {
+                if (index in indices) removeAt(index)
+            }
+            val maxIdx = (updated.size - 1).coerceAtLeast(0)
+            val fixedScenes = current.scenes.map { s ->
+                s.copy(photoIndex = s.photoIndex.coerceIn(0, maxIdx))
+            }
+            current.copy(photoPaths = updated, scenes = fixedScenes)
+        }
+    }
+
+    fun updateProductName(value: String) {
+        _draft.update { it.copy(productName = value) }
+    }
+
+    fun updateUserPrompt(value: String) {
+        _draft.update { it.copy(userPrompt = value) }
+    }
+
+    fun updatePriceOffer(value: String) {
+        _draft.update { it.copy(priceOffer = value) }
+    }
+
+    fun updateCtaText(value: String) {
+        _draft.update { it.copy(ctaText = value) }
+    }
+
+    fun updateTargetDuration(seconds: Int) {
+        _draft.update { it.copy(targetDurationSec = seconds.coerceIn(20, 30)) }
+    }
+
+    fun updateAspectRatio(ratio: VideoAspectRatio) {
+        _draft.update { it.copy(aspectRatio = ratio) }
+    }
+
+    fun updateStyle(style: VideoStyle) {
+        _draft.update { it.copy(style = style) }
+    }
+
+    fun updateMusicMood(mood: MusicMood) {
+        _draft.update { it.copy(musicMood = mood) }
+    }
+
+    fun updateMusicVolume(volume: Float) {
+        _draft.update { it.copy(musicVolume = volume.coerceIn(0f, 1f)) }
+    }
+
+    fun updateLanguage(language: ScriptLanguage) {
+        _draft.update { it.copy(language = language) }
+    }
+
+    fun startNewDraft() {
+        _draft.value = StudioDraft()
+        _aiState.value = AiDirectorState.Idle
+        _renderState.value = RenderState.Idle
+        _activeTab.value = StudioTab.CREATE
+    }
+
+    fun loadProjectIntoEditor(project: VideoProject) {
+        _draft.value = StudioDraft(
+            id = project.id,
+            title = project.title,
+            productName = project.productName,
+            userPrompt = project.userPrompt,
+            priceOffer = project.priceOffer,
+            ctaText = project.ctaText,
+            targetDurationSec = project.targetDurationSec,
+            aspectRatio = project.aspectRatio,
+            style = project.style,
+            musicMood = project.musicMood,
+            musicVolume = project.musicVolume,
+            language = project.language,
+            photoPaths = project.photoPaths,
+            scenes = project.scenes,
+            existingVideoPath = project.videoPath,
+            existingThumbPath = project.thumbnailPath
+        )
+        _activeTab.value = StudioTab.STORYBOARD
+    }
+
+    fun updateScene(updated: VideoScene) {
+        _draft.update { current ->
+            current.copy(
+                scenes = current.scenes.map { if (it.id == updated.id) updated else it }
+            )
+        }
+    }
+
+    fun addBlankScene() {
+        _draft.update { current ->
+            val nextIdx = current.scenes.size
+            val photoCount = current.photoPaths.size.coerceAtLeast(1)
+            val newScene = VideoScene(
+                durationSec = 4,
+                headline = "Highlight Feature",
+                subtitle = "Describe what makes your product special",
+                badge = "",
+                narration = "",
+                motion = MotionType.entries[nextIdx % MotionType.entries.size],
+                transition = TransitionType.FADE,
+                photoIndex = nextIdx % photoCount
+            )
+            current.copy(scenes = current.scenes + newScene)
+        }
+    }
+
+    fun removeScene(sceneId: String) {
+        _draft.update { current ->
+            if (current.scenes.size <= 1) return@update current
+            current.copy(scenes = current.scenes.filterNot { it.id == sceneId })
+        }
+    }
+
+    fun moveScene(index: Int, delta: Int) {
+        _draft.update { current ->
+            val target = index + delta
+            if (index !in current.scenes.indices || target !in current.scenes.indices) return@update current
+            val copy = current.scenes.toMutableList()
+            val item = copy.removeAt(index)
+            copy.add(target, item)
+            current.copy(scenes = copy)
+        }
+    }
+
+    fun generateAiStoryboard(autoRenderAfter: Boolean = false) {
+        val current = _draft.value
+        if (current.photoPaths.isEmpty()) {
+            _aiState.value = AiDirectorState.Error("Please select at least 1 product photo first.")
+            return
+        }
+        if (current.userPrompt.isBlank()) {
+            _aiState.value = AiDirectorState.Error("Please write what you want in your video (features, offer, or script).")
+            return
+        }
+
+        viewModelScope.launch {
+            _aiState.value = AiDirectorState.Generating
+            val bitmaps = mutableListOf<android.graphics.Bitmap>()
+            try {
+                for (path in current.photoPaths.take(3)) {
+                    repository.loadBitmapForAi(path, maxEdge = 768)?.let { bitmaps.add(it) }
+                }
+                if (bitmaps.isEmpty()) {
+                    throw IllegalStateException("Could not load product photo for AI analysis.")
+                }
+
+                val storyboard = aiService.generateStoryboard(
+                    productName = current.productName,
+                    userPrompt = current.userPrompt,
+                    priceOffer = current.priceOffer,
+                    ctaText = current.ctaText,
+                    targetDurationSec = current.targetDurationSec,
+                    style = current.style,
+                    language = current.language,
+                    productBitmaps = bitmaps
+                )
+
+                _draft.update {
+                    it.copy(
+                        title = storyboard.title,
+                        scenes = storyboard.scenes
+                    )
+                }
+                _aiState.value = AiDirectorState.Idle
+                _activeTab.value = StudioTab.STORYBOARD
+
+                if (autoRenderAfter) {
+                    renderCurrentVideo()
+                } else {
+                    _messages.tryEmit("AI storyboard ready (${storyboard.scenes.sumOf { it.durationSec }}s)!")
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "AI storyboard timed out", e)
+                _aiState.value = AiDirectorState.Error(
+                    "AI direction timed out. Check your connection and tap retry."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI storyboard failed", e)
+                _aiState.value = AiDirectorState.Error(
+                    e.localizedMessage ?: "Failed to generate AI storyboard."
+                )
+            } finally {
+                bitmaps.forEach { runCatching { it.recycle() } }
+            }
+        }
+    }
+
+    fun renderCurrentVideo() {
+        val current = _draft.value
+        if (current.photoPaths.isEmpty() || current.scenes.isEmpty()) {
+            _renderState.value = RenderState.Error("Add a product photo and storyboard scenes first.")
+            return
+        }
+        renderJob?.cancel()
+        renderJob = viewModelScope.launch {
+            _renderState.value = RenderState.Rendering(
+                RenderProgressUpdate("Preparing video renderer…", 0.02f, 0, current.scenes.size)
+            )
+            try {
+                val projectToRender = VideoProject(
+                    id = current.id,
+                    title = current.title.ifBlank { current.productName.ifBlank { "Product Promo" } },
+                    productName = current.productName,
+                    userPrompt = current.userPrompt,
+                    priceOffer = current.priceOffer,
+                    ctaText = current.ctaText,
+                    targetDurationSec = current.scenes.sumOf { it.durationSec }.coerceIn(10, 60),
+                    aspectRatio = current.aspectRatio,
+                    style = current.style,
+                    musicMood = current.musicMood,
+                    musicVolume = current.musicVolume,
+                    language = current.language,
+                    photoPaths = current.photoPaths,
+                    scenes = current.scenes,
+                    createdAtMs = System.currentTimeMillis()
+                )
+
+                val result = renderer.renderVideo(projectToRender) { progress ->
+                    _renderState.value = RenderState.Rendering(progress)
+                }
+
+                val savedProject = projectToRender.copy(
+                    videoPath = result.videoFile.absolutePath,
+                    thumbnailPath = result.thumbnailFile.absolutePath
+                )
+                val updatedList = repository.upsertProject(savedProject)
+                _projects.value = updatedList
+                _draft.update {
+                    it.copy(
+                        existingVideoPath = savedProject.videoPath,
+                        existingThumbPath = savedProject.thumbnailPath
+                    )
+                }
+                _renderState.value = RenderState.Completed(savedProject)
+                _messages.tryEmit("Your ${savedProject.totalSceneDurationSec}s MP4 video is ready!")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "MP4 render failed", e)
+                _renderState.value = RenderState.Error(
+                    e.localizedMessage ?: "Video encoding failed on this device."
+                )
+            }
+        }
+    }
+
+    fun saveToGallery(project: VideoProject) {
+        val path = project.videoPath ?: return
+        viewModelScope.launch {
+            MediaExportHelper.saveVideoToGallery(getApplication(), path, project.title)
+                .onSuccess { msg -> _messages.tryEmit(msg) }
+                .onFailure { err -> _messages.tryEmit(err.localizedMessage ?: "Failed to save to Gallery.") }
+        }
+    }
+
+    fun shareProject(project: VideoProject) {
+        val path = project.videoPath ?: return
+        try {
+            MediaExportHelper.shareVideo(getApplication(), path, project.title)
+        } catch (e: Exception) {
+            Log.e(TAG, "Share failed", e)
+            _messages.tryEmit("Could not open share sheet.")
+        }
+    }
+
+    fun deleteProject(projectId: String) {
+        viewModelScope.launch {
+            if (_playingProject.value?.id == projectId) {
+                _playingProject.value = null
+            }
+            _projects.value = repository.deleteProject(projectId)
+            _messages.tryEmit("Video deleted.")
+        }
+    }
+
+    fun clearAllProjects() {
+        viewModelScope.launch {
+            _playingProject.value = null
+            _projects.value = repository.clearAllProjects()
+            _messages.tryEmit("All saved videos cleared.")
+        }
+    }
+}

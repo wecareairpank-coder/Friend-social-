@@ -1,0 +1,849 @@
+package com.example.ui.screens
+
+import android.speech.tts.TextToSpeech
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MovieCreation
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.data.MotionType
+import com.example.data.MusicMood
+import com.example.data.TransitionType
+import com.example.data.VideoProject
+import com.example.data.VideoScene
+import com.example.ui.theme.AmberGold
+import com.example.ui.theme.CoralFlame
+import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.RosePulse
+import com.example.ui.theme.StudioObsidian
+import com.example.ui.theme.StudioOutline
+import com.example.ui.theme.StudioSurface
+import com.example.ui.theme.StudioSurfaceElevated
+import com.example.ui.viewmodel.RenderState
+import com.example.ui.viewmodel.StudioDraft
+import kotlinx.coroutines.delay
+import java.io.File
+import java.util.Locale
+
+@Composable
+fun StoryboardEditorScreen(
+    draft: StudioDraft,
+    renderState: RenderState,
+    onUpdateScene: (VideoScene) -> Unit,
+    onAddScene: () -> Unit,
+    onRemoveScene: (String) -> Unit,
+    onMoveScene: (Int, Int) -> Unit,
+    onMusicVolumeChange: (Float) -> Unit,
+    onRenderVideo: () -> Unit,
+    onCancelRender: () -> Unit,
+    onDismissRenderState: () -> Unit,
+    onOpenPlayer: (VideoProject) -> Unit,
+    onGoToCreate: () -> Unit,
+    onRegenerateAi: () -> Unit
+) {
+    val context = LocalContext.current
+    var editingScene by remember { mutableStateOf<VideoScene?>(null) }
+    var isPreviewPlaying by remember { mutableStateOf(false) }
+    var previewSceneIndex by remember { mutableIntStateOf(0) }
+    var voicePreviewEnabled by remember { mutableStateOf(true) }
+
+    var ttsReady by remember { mutableStateOf(false) }
+    val tts = remember {
+        var instance: TextToSpeech? = null
+        instance = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                instance?.language = Locale.getDefault()
+                ttsReady = true
+            }
+        }
+        instance
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                tts.stop()
+                tts.shutdown()
+            }
+        }
+    }
+
+    LaunchedEffect(isPreviewPlaying, previewSceneIndex, draft.scenes) {
+        if (!isPreviewPlaying || draft.scenes.isEmpty()) {
+            runCatching { tts.stop() }
+            return@LaunchedEffect
+        }
+        val safeIdx = previewSceneIndex.coerceIn(0, draft.scenes.lastIndex)
+        val scene = draft.scenes[safeIdx]
+        if (voicePreviewEnabled && ttsReady && scene.narration.isNotBlank()) {
+            runCatching {
+                tts.speak(scene.narration, TextToSpeech.QUEUE_FLUSH, null, scene.id)
+            }
+        }
+        delay(scene.durationSec.coerceAtLeast(2) * 1000L)
+        if (safeIdx < draft.scenes.lastIndex) {
+            previewSceneIndex = safeIdx + 1
+        } else {
+            previewSceneIndex = 0
+            isPreviewPlaying = false
+        }
+    }
+
+    if (draft.scenes.isEmpty()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                color = StudioSurface,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, StudioOutline.copy(alpha = 0.6f)),
+                modifier = Modifier.widthIn(max = 420.dp)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(28.dp)
+                ) {
+                    Icon(
+                        Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = CoralFlame,
+                        modifier = Modifier.size(44.dp)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text("No Storyboard Yet", style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Pick a product photo and describe your video in Studio to generate a 20–30 second storyboard.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    Button(
+                        onClick = onGoToCreate,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Text("Go to Studio")
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val safePreviewIdx = previewSceneIndex.coerceIn(0, draft.scenes.lastIndex)
+    val activePreviewScene = draft.scenes[safePreviewIdx]
+    val previewPhotoPath = draft.photoPaths.getOrNull(
+        activePreviewScene.photoIndex.coerceIn(0, (draft.photoPaths.size - 1).coerceAtLeast(0))
+    )
+
+    val animatedScale by animateFloatAsState(
+        targetValue = if (isPreviewPlaying) 1.07f else 1.0f,
+        animationSpec = tween(durationMillis = activePreviewScene.durationSec * 850),
+        label = "previewZoom"
+    )
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 680.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Header
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = draft.title.ifBlank { draft.productName.ifBlank { "Storyboard" } },
+                            style = MaterialTheme.typography.headlineSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${draft.scenes.size} scenes • Total ${draft.totalSceneDurationSec}s • ${draft.aspectRatio.label} • ${draft.style.label}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onRegenerateAi,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Redo AI")
+                    }
+                }
+            }
+
+            // Live Interactive Preview Box
+            item {
+                Surface(
+                    color = Color(draft.style.bgBottomHex),
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.dp, Color(draft.style.accentHex).copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 10f)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color(draft.style.bgTopHex), Color(draft.style.bgBottomHex))
+                                    )
+                                )
+                        ) {
+                            if (previewPhotoPath != null) {
+                                AsyncImage(
+                                    model = File(previewPhotoPath),
+                                    contentDescription = "Preview scene photo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleX = animatedScale
+                                            scaleY = animatedScale
+                                        }
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(
+                                                Color.Black.copy(alpha = 0.25f),
+                                                Color.Black.copy(alpha = 0.72f)
+                                            )
+                                        )
+                                    )
+                            )
+
+                            // Segmented top progress indicators
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .align(Alignment.TopCenter)
+                            ) {
+                                draft.scenes.forEachIndexed { idx, _ ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(2.dp))
+                                            .background(
+                                                when {
+                                                    idx < safePreviewIdx -> Color(draft.style.accentHex)
+                                                    idx == safePreviewIdx -> Color.White
+                                                    else -> Color.White.copy(alpha = 0.3f)
+                                                }
+                                            )
+                                    )
+                                }
+                            }
+
+                            if (activePreviewScene.badge.isNotBlank()) {
+                                Surface(
+                                    color = Color(draft.style.accentHex),
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(start = 12.dp, top = 26.dp)
+                                ) {
+                                    Text(
+                                        text = activePreviewScene.badge.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (draft.style.isLight) Color.White else StudioObsidian,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                            ) {
+                                Text(
+                                    text = activePreviewScene.headline,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = Color.White,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (activePreviewScene.subtitle.isNotBlank()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = activePreviewScene.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.86f),
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = {
+                                    if (isPreviewPlaying) {
+                                        isPreviewPlaying = false
+                                    } else {
+                                        previewSceneIndex = 0
+                                        isPreviewPlaying = true
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("preview_storyboard_button")
+                            ) {
+                                Icon(
+                                    if (isPreviewPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isPreviewPlaying) "Stop Preview" else "Preview Scenes")
+                            }
+
+                            IconButton(
+                                onClick = { voicePreviewEnabled = !voicePreviewEnabled },
+                                modifier = Modifier.testTag("toggle_tts_preview_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.RecordVoiceOver,
+                                    contentDescription = "Toggle voiceover preview",
+                                    tint = if (voicePreviewEnabled) AmberGold else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Music Volume
+            if (draft.musicMood != MusicMood.SILENT) {
+                item {
+                    Surface(
+                        color = StudioSurface,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(1.dp, StudioOutline.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (draft.musicVolume > 0.05f) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                                contentDescription = "Music volume",
+                                tint = CoralFlame
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = draft.musicMood.label,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Slider(
+                                value = draft.musicVolume,
+                                onValueChange = onMusicVolumeChange,
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = CoralFlame,
+                                    activeTrackColor = CoralFlame
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 8.dp)
+                            )
+                            Text(
+                                text = "${(draft.musicVolume * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Scene Cards
+            itemsIndexed(draft.scenes, key = { _, s -> s.id }) { index, scene ->
+                val photoPath = draft.photoPaths.getOrNull(
+                    scene.photoIndex.coerceIn(0, (draft.photoPaths.size - 1).coerceAtLeast(0))
+                )
+                val isSelectedPreview = index == safePreviewIdx
+                Surface(
+                    color = StudioSurface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(
+                        if (isSelectedPreview) 1.5.dp else 1.dp,
+                        if (isSelectedPreview) CoralFlame else StudioOutline.copy(alpha = 0.55f)
+                    ),
+                    onClick = { previewSceneIndex = index },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("scene_card_$index")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        if (photoPath != null) {
+                            AsyncImage(
+                                model = File(photoPath),
+                                contentDescription = "Scene ${index + 1} thumbnail",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "Scene ${index + 1} • ${scene.durationSec}s",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = AmberGold
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = scene.motion.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = scene.headline.ifBlank { "(No headline)" },
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (scene.subtitle.isNotBlank()) {
+                                Text(
+                                    text = scene.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Row {
+                                IconButton(
+                                    onClick = { editingScene = scene },
+                                    modifier = Modifier.testTag("edit_scene_$index")
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit scene", modifier = Modifier.size(18.dp))
+                                }
+                                if (draft.scenes.size > 1) {
+                                    IconButton(
+                                        onClick = { onRemoveScene(scene.id) },
+                                        modifier = Modifier.testTag("delete_scene_$index")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "Delete scene",
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Row {
+                                IconButton(
+                                    enabled = index > 0,
+                                    onClick = { onMoveScene(index, -1) }
+                                ) {
+                                    Icon(Icons.Default.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(
+                                    enabled = index < draft.scenes.lastIndex,
+                                    onClick = { onMoveScene(index, 1) }
+                                ) {
+                                    Icon(Icons.Default.ArrowDownward, contentDescription = "Move down", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                OutlinedButton(
+                    onClick = onAddScene,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("add_scene_button")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Add Scene")
+                }
+            }
+
+            // Render Primary CTA
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Brush.horizontalGradient(listOf(CoralFlame, RosePulse)))
+                        .clickable { onRenderVideo() }
+                        .testTag("render_mp4_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.MovieCreation, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Render ${draft.totalSceneDurationSec}s MP4 Video",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                    }
+                }
+                Spacer(Modifier.height(18.dp))
+            }
+        }
+    }
+
+    // Scene editor dialog
+    editingScene?.let { target ->
+        EditSceneDialog(
+            scene = target,
+            photoCount = draft.photoPaths.size.coerceAtLeast(1),
+            onDismiss = { editingScene = null },
+            onSave = { updated ->
+                onUpdateScene(updated)
+                editingScene = null
+            }
+        )
+    }
+
+    // Render progress / completion / error dialog
+    when (renderState) {
+        is RenderState.Rendering -> {
+            val u = renderState.update
+            AlertDialog(
+                onDismissRequest = { },
+                title = { Text("Creating Your Video…") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(u.phase, style = MaterialTheme.typography.bodyMedium)
+                        LinearProgressIndicator(
+                            progress = { u.fraction.coerceIn(0f, 1f) },
+                            color = CoralFlame,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                        Text(
+                            text = "${(u.fraction * 100f).toInt().coerceIn(0, 100)}%",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = CoralFlame
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = onCancelRender) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+        is RenderState.Completed -> {
+            AlertDialog(
+                onDismissRequest = onDismissRenderState,
+                icon = {
+                    Icon(
+                        Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = EmeraldSuccess,
+                        modifier = Modifier.size(34.dp)
+                    )
+                },
+                title = { Text("Video Ready!") },
+                text = {
+                    Text("Your ${renderState.project.totalSceneDurationSec}-second MP4 promo video has been rendered and saved to your Library.")
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            onDismissRenderState()
+                            onOpenPlayer(renderState.project)
+                        },
+                        modifier = Modifier.testTag("watch_rendered_video_button")
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Watch Now")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismissRenderState) {
+                        Text("Later")
+                    }
+                }
+            )
+        }
+        is RenderState.Error -> {
+            AlertDialog(
+                onDismissRequest = onDismissRenderState,
+                title = { Text("Render Failed") },
+                text = { Text(renderState.message, color = MaterialTheme.colorScheme.error) },
+                confirmButton = {
+                    Button(onClick = onDismissRenderState) {
+                        Text("OK")
+                    }
+                }
+            )
+        }
+        RenderState.Idle -> Unit
+    }
+}
+
+@Composable
+private fun EditSceneDialog(
+    scene: VideoScene,
+    photoCount: Int,
+    onDismiss: () -> Unit,
+    onSave: (VideoScene) -> Unit
+) {
+    var headline by remember(scene.id) { mutableStateOf(scene.headline) }
+    var subtitle by remember(scene.id) { mutableStateOf(scene.subtitle) }
+    var badge by remember(scene.id) { mutableStateOf(scene.badge) }
+    var narration by remember(scene.id) { mutableStateOf(scene.narration) }
+    var durationSec by remember(scene.id) { mutableIntStateOf(scene.durationSec) }
+    var motion by remember(scene.id) { mutableStateOf(scene.motion) }
+    var transition by remember(scene.id) { mutableStateOf(scene.transition) }
+    var photoIndex by remember(scene.id) { mutableIntStateOf(scene.photoIndex.coerceIn(0, photoCount - 1)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Scene") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                OutlinedTextField(
+                    value = headline,
+                    onValueChange = { headline = it },
+                    label = { Text("Headline") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = subtitle,
+                    onValueChange = { subtitle = it },
+                    label = { Text("Subtitle / Caption") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = badge,
+                    onValueChange = { badge = it },
+                    label = { Text("Promo Badge (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = narration,
+                    onValueChange = { narration = it },
+                    label = { Text("Voiceover Note (Preview)") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Duration: ${durationSec}s", style = MaterialTheme.typography.labelLarge)
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { if (durationSec > 2) durationSec-- }) { Text("−") }
+                    TextButton(onClick = { if (durationSec < 10) durationSec++ }) { Text("+") }
+                }
+
+                if (photoCount > 1) {
+                    Text("Product Photo", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (i in 0 until photoCount) {
+                            FilterChip(
+                                selected = photoIndex == i,
+                                onClick = { photoIndex = i },
+                                label = { Text("Photo ${i + 1}") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = CoralFlame.copy(alpha = 0.22f),
+                                    selectedLabelColor = CoralFlame
+                                ),
+                                modifier = Modifier.height(48.dp)
+                            )
+                        }
+                    }
+                }
+
+                Text("Camera Motion", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    MotionType.entries.forEach { m ->
+                        FilterChip(
+                            selected = motion == m,
+                            onClick = { motion = m },
+                            label = { Text(m.label) },
+                            modifier = Modifier.height(48.dp)
+                        )
+                    }
+                }
+
+                Text("Transition", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TransitionType.entries.forEach { t ->
+                        FilterChip(
+                            selected = transition == t,
+                            onClick = { transition = t },
+                            label = { Text(t.label) },
+                            modifier = Modifier.height(48.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        scene.copy(
+                            headline = headline.trim(),
+                            subtitle = subtitle.trim(),
+                            badge = badge.trim(),
+                            narration = narration.trim(),
+                            durationSec = durationSec,
+                            motion = motion,
+                            transition = transition,
+                            photoIndex = photoIndex
+                        )
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = CoralFlame)
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}

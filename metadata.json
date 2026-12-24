@@ -1,6 +1,6 @@
 {
-  "name": "Friend Social",
-  "description": "Connect, chat, share Reels and Stories, go live, and run sponsored campaigns with verified unique views.",
+  "name": "AdClip Studio",
+  "description": "Turn any product photo and custom text into a polished 20-30 second promotional MP4 video with AI-directed scenes, motion effects, music, and captions.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
