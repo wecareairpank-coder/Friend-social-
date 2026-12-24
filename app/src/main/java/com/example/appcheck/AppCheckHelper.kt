@@ -68,3 +68,25 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
     }
 }
+
+/**
+ * Reads the active debug secret UUID stored by Firebase App Check in debug builds
+ * so physical-device testers can register it in Firebase Console without adb logcat.
+ */
+fun getActiveDebugToken(context: Context): String? {
+    if (!BuildConfig.DEBUG) return null
+    return try {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            FirebaseApp.initializeApp(context)
+        }
+        val persistenceKey = FirebaseApp.getInstance().persistenceKey
+        val prefs = context.getSharedPreferences(
+            "$DEBUG_STORE_PREFIX$persistenceKey",
+            Context.MODE_PRIVATE
+        )
+        prefs.getString(DEBUG_SECRET_KEY, null)?.takeIf { it.isNotBlank() }
+    } catch (e: Exception) {
+        Log.e(TAG, "Failed to read App Check debug token", e)
+        null
+    }
+}
