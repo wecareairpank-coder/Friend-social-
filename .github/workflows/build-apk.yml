@@ -120,10 +120,6 @@ jobs:
         env:
           APP_VERSION_CODE: ${{ github.run_number }}
           APP_VERSION_NAME: 1.0.${{ github.run_number }}
-          METERED_TURN_API_URL: ${{ secrets.METERED_TURN_API_URL }}
-          TURN_SERVER_URL: ${{ secrets.TURN_SERVER_URL }}
-          TURN_USERNAME: ${{ secrets.TURN_USERNAME }}
-          TURN_CREDENTIAL: ${{ secrets.TURN_CREDENTIAL }}
         run: gradle :app:assembleDebug --stacktrace --no-daemon
 
       - name: Verify debug APK
@@ -153,6 +149,11 @@ jobs:
             exit 1
           fi
           echo "Verified exact debug APK: $APK_PATH"
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            echo "Verifying APK signature:"
+            "$APKSIGNER" verify --print-certs "$APK_PATH" | head -n 10 || true
+          fi
 
       - name: Upload debug APK artifact
         id: upload_artifact
@@ -172,12 +173,7 @@ jobs:
             exit 1
           fi
           RELEASE_DIR="$(mktemp -d "${RUNNER_TEMP}/apk-release-asset.XXXXXX")"
-          RAW_REPO_NAME="${GITHUB_REPOSITORY#*/}"
-          SAFE_REPO_NAME="$(echo "$RAW_REPO_NAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/-+/-/g; s/^[-.]+|[-.]+$//g')"
-          if [ -z "$SAFE_REPO_NAME" ]; then
-            SAFE_REPO_NAME="android-app"
-          fi
-          ASSET_NAME="${SAFE_REPO_NAME}-debug-build-${GITHUB_RUN_NUMBER}.apk"
+          ASSET_NAME="adclip-studio-debug-build-${GITHUB_RUN_NUMBER}.apk"
           ASSET_PATH="${RELEASE_DIR}/${ASSET_NAME}"
           cp "$SOURCE_APK" "$ASSET_PATH"
           if [ ! -f "$ASSET_PATH" ] || [ ! -s "$ASSET_PATH" ] || [[ "$ASSET_PATH" != *.apk ]]; then
