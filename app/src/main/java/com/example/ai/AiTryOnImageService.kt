@@ -95,7 +95,7 @@ class AiTryOnImageService {
                 "bright warm cozy aesthetic bedroom boutique wall in soft cream-peach daylight with green potted indoor plants, soft golden table lamp glow, and clean bokeh depth"
             TargetAudience.MEN ->
                 "warm modern minimalist bedroom dressing room with sunlit cream-beige wall, light wood wardrobe accents, subtle green plant leaves, and soft studio natural daylight"
-            TargetAudience.UNISEX_PRODUCT ->
+            TargetAudience.AUTO, TargetAudience.UNISEX_PRODUCT ->
                 "clean warm sunlit aesthetic studio table and soft cream-peach backdrop with gentle plant shadow patterns and warm golden bokeh lighting"
         }
 
@@ -105,7 +105,7 @@ class AiTryOnImageService {
                     "Two natural hands holding up the neatly packaged clear polybag combo haul reveal of the exact outfit/product from the attached photo ($itemDesc), centered cleanly so the exact colors, prints, and fabric are clearly visible."
                 TargetAudience.MEN ->
                     "Two natural hands presenting the neatly unboxed boutique package reveal of the exact men's outfit/product from the attached photo ($itemDesc), centered cleanly so the exact colors, stitching, and details are clearly visible."
-                TargetAudience.UNISEX_PRODUCT ->
+                TargetAudience.AUTO, TargetAudience.UNISEX_PRODUCT ->
                     "Two natural hands holding up and unboxing the exact product from the attached photo ($itemDesc), crisp lifestyle review angle showing packaging and exact item clearly."
             }
             SceneVisualRole.PIECE_SHOWCASE -> when (audience) {
@@ -113,7 +113,7 @@ class AiTryOnImageService {
                     "Two natural hands holding up the exact garment/dress/product from the attached photo ($itemDesc) by the top edges/shoulders against the wall, flat full-front view showcasing the exact print, neckline, sleeves, and flowing silhouette."
                 TargetAudience.MEN ->
                     "Two natural hands holding up the exact men's garment/product from the attached photo ($itemDesc) neatly full-front against the wall, crisp showcase of collar, fabric texture, pattern, and exact color."
-                TargetAudience.UNISEX_PRODUCT ->
+                TargetAudience.AUTO, TargetAudience.UNISEX_PRODUCT ->
                     "Clean crisp centered hero showcase of the exact product from the attached photo ($itemDesc) held naturally at eye level, highlighting design, finish, and exact color."
             }
             SceneVisualRole.TRY_ON, SceneVisualRole.CTA_OUTRO -> when (audience) {
@@ -121,7 +121,7 @@ class AiTryOnImageService {
                     "Photorealistic smiling stylish South Asian young woman wearing the EXACT outfit/dress from the attached photo ($itemDesc), standing in front of a cozy bedroom mirror taking a full-length mirror selfie fashion try-on. Preserve exact colors, pattern, cut, and fabric from the photo."
                 TargetAudience.MEN ->
                     "Photorealistic confident stylish South Asian young man wearing the EXACT outfit/shirt/panjabi/product from the attached photo ($itemDesc), standing in front of a sleek modern bedroom mirror taking a natural full-length mirror selfie fashion try-on. Preserve exact colors, pattern, fit, and fabric from the photo."
-                TargetAudience.UNISEX_PRODUCT ->
+                TargetAudience.AUTO, TargetAudience.UNISEX_PRODUCT ->
                     "Photorealistic stylish lifestyle shot showing a smiling South Asian young person naturally using or wearing the EXACT product from the attached photo ($itemDesc) in a cozy bright room. Preserve exact shape, color, and details."
             }
             SceneVisualRole.CLOSE_UP ->

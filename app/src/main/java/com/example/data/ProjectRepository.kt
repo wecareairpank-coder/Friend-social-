@@ -21,6 +21,7 @@ class ProjectRepository(private val context: Context) {
     private val indexFile = File(metaDir, "projects.json")
     val videosDir = File(context.filesDir, "adclip_videos").apply { mkdirs() }
     private val photosDir = File(context.filesDir, "adclip_photos").apply { mkdirs() }
+    private val audioDir = File(context.filesDir, "adclip_audio").apply { mkdirs() }
 
     suspend fun loadProjects(): List<VideoProject> = withContext(Dispatchers.IO) {
         if (!indexFile.exists()) return@withContext emptyList()
@@ -58,15 +59,22 @@ class ProjectRepository(private val context: Context) {
         if (target != null) {
             target.videoPath?.let { runCatching { File(it).delete() } }
             target.thumbnailPath?.let { runCatching { File(it).delete() } }
-            // Delete photo copies & AI scene images not referenced by any other project
+            // Delete photo copies, AI scene images & voiceovers not referenced by any other project
             val stillUsed = current
                 .filter { it.id != projectId }
-                .flatMap { it.photoPaths + it.scenes.mapNotNull { s -> s.generatedImagePath } }
+                .flatMap {
+                    it.photoPaths +
+                        it.scenes.mapNotNull { s -> s.generatedImagePath } +
+                        it.scenes.mapNotNull { s -> s.voiceAudioPath }
+                }
                 .toSet()
             target.photoPaths.filterNot { it in stillUsed }.forEach {
                 runCatching { File(it).delete() }
             }
             target.scenes.mapNotNull { it.generatedImagePath }.filterNot { it in stillUsed }.forEach {
+                runCatching { File(it).delete() }
+            }
+            target.scenes.mapNotNull { it.voiceAudioPath }.filterNot { it in stillUsed }.forEach {
                 runCatching { File(it).delete() }
             }
         }
@@ -83,9 +91,101 @@ class ProjectRepository(private val context: Context) {
         destFile.absolutePath
     }
 
+    suspend fun saveSceneVoicePcm(sceneId: String, pcmSamples: ShortArray, sampleRate: Int): String =
+        withContext(Dispatchers.IO) {
+            val destFile = File(audioDir, "voice_${sceneId.take(8)}_${System.currentTimeMillis()}.wav")
+            val dataByteLen = pcmSamples.size * 2
+            val totalDataLen = dataByteLen + 36
+            val byteRate = sampleRate * 2
+
+            FileOutputStream(destFile).use { out ->
+                val header = ByteArray(44)
+                header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte()
+                header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
+                writeIntLE(header, 4, totalDataLen)
+                header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte()
+                header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
+                header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte()
+                header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
+                writeIntLE(header, 16, 16)
+                writeShortLE(header, 20, 1) // PCM
+                writeShortLE(header, 22, 1) // Mono
+                writeIntLE(header, 24, sampleRate)
+                writeIntLE(header, 28, byteRate)
+                writeShortLE(header, 32, 2) // block align
+                writeShortLE(header, 34, 16) // bits per sample
+                header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte()
+                header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
+                writeIntLE(header, 40, dataByteLen)
+                out.write(header)
+
+                val buf = ByteArray(dataByteLen)
+                for (i in pcmSamples.indices) {
+                    val v = pcmSamples[i].toInt()
+                    buf[i * 2] = (v and 0xFF).toByte()
+                    buf[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+                }
+                out.write(buf)
+            }
+            destFile.absolutePath
+        }
+
+    fun loadWavAsPcm16(path: String): ShortArray {
+        val file = File(path)
+        if (!file.exists()) return ShortArray(0)
+        val bytes = file.readBytes()
+        if (bytes.size <= 44) return ShortArray(0)
+        val offset = findWavDataOffset(bytes)
+        val sampleCount = (bytes.size - offset) / 2
+        if (sampleCount <= 0) return ShortArray(0)
+        val out = ShortArray(sampleCount)
+        for (i in 0 until sampleCount) {
+            val lo = bytes[offset + i * 2].toInt() and 0xFF
+            val hi = bytes[offset + i * 2 + 1].toInt()
+            out[i] = ((hi shl 8) or lo).toShort()
+        }
+        return out
+    }
+
+    private fun findWavDataOffset(bytes: ByteArray): Int {
+        if (bytes.size >= 44 &&
+            bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte()
+        ) {
+            var pos = 12
+            while (pos + 8 <= bytes.size) {
+                val id = String(bytes, pos, 4, Charsets.US_ASCII)
+                val size = readIntLE(bytes, pos + 4)
+                if (id == "data") return pos + 8
+                pos += 8 + size.coerceAtLeast(0)
+            }
+            return 44
+        }
+        return 0
+    }
+
+    private fun writeIntLE(dst: ByteArray, offset: Int, value: Int) {
+        dst[offset] = (value and 0xFF).toByte()
+        dst[offset + 1] = ((value shr 8) and 0xFF).toByte()
+        dst[offset + 2] = ((value shr 16) and 0xFF).toByte()
+        dst[offset + 3] = ((value shr 24) and 0xFF).toByte()
+    }
+
+    private fun writeShortLE(dst: ByteArray, offset: Int, value: Int) {
+        dst[offset] = (value and 0xFF).toByte()
+        dst[offset + 1] = ((value shr 8) and 0xFF).toByte()
+    }
+
+    private fun readIntLE(src: ByteArray, offset: Int): Int =
+        (src[offset].toInt() and 0xFF) or
+            ((src[offset + 1].toInt() and 0xFF) shl 8) or
+            ((src[offset + 2].toInt() and 0xFF) shl 16) or
+            ((src[offset + 3].toInt() and 0xFF) shl 24)
+
     suspend fun clearAllProjects(): List<VideoProject> = withContext(Dispatchers.IO) {
         runCatching { videosDir.listFiles()?.forEach { it.delete() } }
         runCatching { photosDir.listFiles()?.forEach { it.delete() } }
+        runCatching { audioDir.listFiles()?.forEach { it.delete() } }
         writeIndex(emptyList())
         emptyList()
     }

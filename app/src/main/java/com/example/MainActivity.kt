@@ -96,6 +96,7 @@ private fun AdClipStudioApp(
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val aiState by viewModel.aiState.collectAsStateWithLifecycle()
     val aiImageState by viewModel.aiImageState.collectAsStateWithLifecycle()
+    val voiceoverState by viewModel.voiceoverState.collectAsStateWithLifecycle()
     val renderState by viewModel.renderState.collectAsStateWithLifecycle()
     val projects by viewModel.projects.collectAsStateWithLifecycle()
     val playingProject by viewModel.playingProject.collectAsStateWithLifecycle()
@@ -225,6 +226,8 @@ private fun AdClipStudioApp(
                             onAddPhotos = viewModel::addProductPhotos,
                             onRemovePhoto = viewModel::removePhotoAt,
                             onAudienceChange = viewModel::updateAudience,
+                            onVoicePersonaChange = viewModel::updateVoicePersona,
+                            onVoiceoverEnabledChange = viewModel::updateVoiceoverEnabled,
                             onTemplateChange = viewModel::updateTemplate,
                             onProductNameChange = viewModel::updateProductName,
                             onPromptChange = viewModel::updateUserPrompt,
@@ -244,11 +247,17 @@ private fun AdClipStudioApp(
                             draft = draft,
                             renderState = renderState,
                             aiImageState = aiImageState,
+                            voiceoverState = voiceoverState,
                             onUpdateScene = viewModel::updateScene,
                             onAddScene = viewModel::addBlankScene,
                             onRemoveScene = viewModel::removeScene,
                             onMoveScene = viewModel::moveScene,
                             onMusicVolumeChange = viewModel::updateMusicVolume,
+                            onVoicePersonaChange = viewModel::updateVoicePersona,
+                            onVoiceoverEnabledChange = viewModel::updateVoiceoverEnabled,
+                            onGenerateAllVoiceovers = { viewModel.generateAllVoiceovers(renderAfter = false) },
+                            onGenerateVoiceoverForScene = viewModel::generateVoiceoverForScene,
+                            onDismissVoiceoverError = viewModel::dismissVoiceoverError,
                             onRenderVideo = viewModel::renderCurrentVideo,
                             onCancelRender = viewModel::cancelRender,
                             onDismissRenderState = viewModel::dismissRenderState,

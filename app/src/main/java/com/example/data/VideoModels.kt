@@ -5,9 +5,38 @@ import org.json.JSONObject
 import java.util.UUID
 
 enum class TargetAudience(val label: String, val shortLabel: String, val promptLabel: String) {
+    AUTO("Auto Detect", "Auto", "Auto-detect directly from the attached photo whether this is Men's fashion, Women's fashion, or a general unisex product"),
     WOMEN("Women's Fashion", "Women", "Women's dress / fashion / lifestyle product"),
     MEN("Men's Fashion", "Men", "Men's dress / shirt / panjabi / lifestyle product"),
-    UNISEX_PRODUCT("General Product", "Product", "Unisex product / gadget / accessory / combo")
+    UNISEX_PRODUCT("General Product", "Product", "Unisex product / gadget / accessory / combo");
+
+    companion object {
+        fun fromKey(key: String?): TargetAudience = when (key?.trim()?.lowercase()) {
+            "women", "woman", "female", "ladies", "girls" -> WOMEN
+            "men", "man", "male", "gents", "boys" -> MEN
+            "unisex_product", "product", "unisex", "general" -> UNISEX_PRODUCT
+            else -> AUTO
+        }
+    }
+}
+
+enum class VoicePersona(val label: String, val shortLabel: String, val geminiVoiceName: String?) {
+    AUTO("Auto (Match Gender)", "Auto", null),
+    MALE("Male Advisor", "Male Voice", "Charon"),
+    FEMALE("Female Advisor", "Female Voice", "Aoede");
+
+    fun resolveVoiceName(resolvedAudience: TargetAudience): String = when (this) {
+        MALE -> "Charon"
+        FEMALE -> "Aoede"
+        AUTO -> when (resolvedAudience) {
+            TargetAudience.MEN -> "Charon"
+            TargetAudience.WOMEN -> "Aoede"
+            else -> "Charon"
+        }
+    }
+
+    fun isMaleFor(resolvedAudience: TargetAudience): Boolean =
+        resolveVoiceName(resolvedAudience) == "Charon"
 }
 
 enum class VideoTemplate(val label: String, val subtitle: String, val defaultCta: String) {
@@ -138,6 +167,10 @@ enum class MusicMood(val label: String, val bpm: Int) {
 }
 
 enum class MotionType(val apiKey: String, val label: String) {
+    PIN_POINT("pin_point", "Pin Pointer"),
+    SHAKE_REVEAL("shake_reveal", "Shake & Sway"),
+    SMOOTH_GLIDE("smooth_glide", "Smooth Shine"),
+    TRY_ON_ZOOM("try_on_zoom", "Wear / Fit"),
     ZOOM_IN("zoom_in", "Zoom In"),
     ZOOM_OUT("zoom_out", "Zoom Out"),
     PAN_LEFT("pan_left", "Pan Left"),
@@ -147,7 +180,7 @@ enum class MotionType(val apiKey: String, val label: String) {
 
     companion object {
         fun fromKey(key: String?): MotionType =
-            entries.firstOrNull { it.apiKey.equals(key?.trim(), ignoreCase = true) } ?: ZOOM_IN
+            entries.firstOrNull { it.apiKey.equals(key?.trim(), ignoreCase = true) } ?: SMOOTH_GLIDE
     }
 }
 
@@ -177,11 +210,14 @@ data class VideoScene(
     val subtitle: String = "",
     val badge: String = "",
     val narration: String = "",
-    val motion: MotionType = MotionType.ZOOM_IN,
+    val spokenScript: String = "",
+    val pinLabel: String = "",
+    val motion: MotionType = MotionType.SMOOTH_GLIDE,
     val transition: TransitionType = TransitionType.FADE,
     val photoIndex: Int = 0,
     val visualRole: SceneVisualRole = SceneVisualRole.STANDARD,
-    val generatedImagePath: String? = null
+    val generatedImagePath: String? = null,
+    val voiceAudioPath: String? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -190,26 +226,32 @@ data class VideoScene(
         put("subtitle", subtitle)
         put("badge", badge)
         put("narration", narration)
+        put("spokenScript", spokenScript)
+        put("pinLabel", pinLabel)
         put("motion", motion.apiKey)
         put("transition", transition.apiKey)
         put("photoIndex", photoIndex)
         put("visualRole", visualRole.apiKey)
         put("generatedImagePath", generatedImagePath ?: "")
+        put("voiceAudioPath", voiceAudioPath ?: "")
     }
 
     companion object {
         fun fromJson(obj: JSONObject): VideoScene = VideoScene(
             id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
-            durationSec = obj.optInt("durationSec", 5).coerceIn(2, 10),
+            durationSec = obj.optInt("durationSec", 5).coerceIn(2, 12),
             headline = obj.optString("headline"),
             subtitle = obj.optString("subtitle"),
             badge = obj.optString("badge"),
             narration = obj.optString("narration"),
+            spokenScript = obj.optString("spokenScript"),
+            pinLabel = obj.optString("pinLabel"),
             motion = MotionType.fromKey(obj.optString("motion")),
             transition = TransitionType.fromKey(obj.optString("transition")),
             photoIndex = obj.optInt("photoIndex", 0).coerceAtLeast(0),
             visualRole = SceneVisualRole.fromKey(obj.optString("visualRole")),
-            generatedImagePath = obj.optString("generatedImagePath").takeIf { it.isNotBlank() }
+            generatedImagePath = obj.optString("generatedImagePath").takeIf { it.isNotBlank() },
+            voiceAudioPath = obj.optString("voiceAudioPath").takeIf { it.isNotBlank() }
         )
     }
 }
@@ -227,7 +269,9 @@ data class VideoProject(
     val musicMood: MusicMood,
     val musicVolume: Float = 0.72f,
     val language: ScriptLanguage = ScriptLanguage.AUTO,
-    val audience: TargetAudience = TargetAudience.WOMEN,
+    val audience: TargetAudience = TargetAudience.AUTO,
+    val voicePersona: VoicePersona = VoicePersona.AUTO,
+    val voiceoverEnabled: Boolean = true,
     val template: VideoTemplate = VideoTemplate.HAUL_REVIEW,
     val photoPaths: List<String> = emptyList(),
     val scenes: List<VideoScene> = emptyList(),
@@ -251,6 +295,8 @@ data class VideoProject(
         put("musicVolume", musicVolume.toDouble())
         put("language", language.name)
         put("audience", audience.name)
+        put("voicePersona", voicePersona.name)
+        put("voiceoverEnabled", voiceoverEnabled)
         put("template", template.name)
         put("photoPaths", JSONArray().apply { photoPaths.forEach { put(it) } })
         put("scenes", JSONArray().apply { scenes.forEach { put(it.toJson()) } })
@@ -295,7 +341,10 @@ data class VideoProject(
                 language = ScriptLanguage.entries.firstOrNull { it.name == obj.optString("language") }
                     ?: ScriptLanguage.AUTO,
                 audience = TargetAudience.entries.firstOrNull { it.name == obj.optString("audience") }
-                    ?: TargetAudience.WOMEN,
+                    ?: TargetAudience.AUTO,
+                voicePersona = VoicePersona.entries.firstOrNull { it.name == obj.optString("voicePersona") }
+                    ?: VoicePersona.AUTO,
+                voiceoverEnabled = obj.optBoolean("voiceoverEnabled", true),
                 template = VideoTemplate.entries.firstOrNull { it.name == obj.optString("template") }
                     ?: VideoTemplate.HAUL_REVIEW,
                 photoPaths = photos,

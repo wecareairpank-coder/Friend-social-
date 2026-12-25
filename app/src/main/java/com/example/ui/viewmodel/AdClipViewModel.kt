@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiTryOnImageService
 import com.example.ai.StoryboardAiService
+import com.example.ai.VoiceoverAiService
 import com.example.data.MotionType
 import com.example.data.MusicMood
 import com.example.data.ProjectRepository
@@ -19,6 +20,8 @@ import com.example.data.VideoProject
 import com.example.data.VideoScene
 import com.example.data.VideoStyle
 import com.example.data.VideoTemplate
+import com.example.data.VoicePersona
+import com.example.video.BackgroundMusicSynth
 import com.example.video.MediaExportHelper
 import com.example.video.ProductVideoRenderer
 import com.example.video.RenderProgressUpdate
@@ -56,6 +59,12 @@ sealed interface AiImageGenState {
     data class Error(val message: String) : AiImageGenState
 }
 
+sealed interface VoiceoverGenState {
+    data object Idle : VoiceoverGenState
+    data class Generating(val currentIndex: Int, val totalCount: Int, val label: String) : VoiceoverGenState
+    data class Error(val message: String) : VoiceoverGenState
+}
+
 sealed interface RenderState {
     data object Idle : RenderState
     data class Rendering(val update: RenderProgressUpdate) : RenderState
@@ -77,7 +86,10 @@ data class StudioDraft(
     val musicMood: MusicMood = MusicMood.MODERN_POP,
     val musicVolume: Float = 0.72f,
     val language: ScriptLanguage = ScriptLanguage.AUTO,
-    val audience: TargetAudience = TargetAudience.WOMEN,
+    val audience: TargetAudience = TargetAudience.AUTO,
+    val detectedAudience: TargetAudience? = null,
+    val voicePersona: VoicePersona = VoicePersona.AUTO,
+    val voiceoverEnabled: Boolean = true,
     val template: VideoTemplate = VideoTemplate.HAUL_REVIEW,
     val photoPaths: List<String> = emptyList(),
     val scenes: List<VideoScene> = emptyList(),
@@ -87,12 +99,25 @@ data class StudioDraft(
     val totalSceneDurationSec: Int get() = scenes.sumOf { it.durationSec }
     val canGenerate: Boolean get() = photoPaths.isNotEmpty() && userPrompt.isNotBlank()
     val canRender: Boolean get() = photoPaths.isNotEmpty() && scenes.isNotEmpty()
+    val resolvedAudience: TargetAudience
+        get() = when {
+            audience != TargetAudience.AUTO -> audience
+            detectedAudience != null && detectedAudience != TargetAudience.AUTO -> detectedAudience
+            else -> TargetAudience.UNISEX_PRODUCT
+        }
+    val activeVoiceIsMale: Boolean
+        get() = voicePersona.isMaleFor(resolvedAudience)
+    val activeVoiceLabel: String
+        get() = if (activeVoiceIsMale) "Male Advisor Voice" else "Female Advisor Voice"
+    val voiceReadyCount: Int
+        get() = scenes.count { !it.voiceAudioPath.isNullOrBlank() && File(it.voiceAudioPath).exists() }
 }
 
 class AdClipViewModel(application: Application) : AndroidViewModel(application) {
     val repository = ProjectRepository(application)
     private val aiService = StoryboardAiService()
     private val tryOnImageService = AiTryOnImageService()
+    private val voiceoverService = VoiceoverAiService()
     private val renderer = ProductVideoRenderer(application, repository)
 
     private val _activeTab = MutableStateFlow(StudioTab.CREATE)
@@ -106,6 +131,9 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _aiImageState = MutableStateFlow<AiImageGenState>(AiImageGenState.Idle)
     val aiImageState: StateFlow<AiImageGenState> = _aiImageState.asStateFlow()
+
+    private val _voiceoverState = MutableStateFlow<VoiceoverGenState>(VoiceoverGenState.Idle)
+    val voiceoverState: StateFlow<VoiceoverGenState> = _voiceoverState.asStateFlow()
 
     private val _renderState = MutableStateFlow<RenderState>(RenderState.Idle)
     val renderState: StateFlow<RenderState> = _renderState.asStateFlow()
@@ -213,14 +241,54 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
 
     fun updateAudience(audience: TargetAudience) {
         _draft.update { current ->
+            val effectiveAudience = if (audience == TargetAudience.AUTO) {
+                current.detectedAudience ?: TargetAudience.UNISEX_PRODUCT
+            } else {
+                audience
+            }
             val suggestedStyle = when {
-                current.template == VideoTemplate.HAUL_REVIEW && audience == TargetAudience.MEN &&
+                current.template == VideoTemplate.HAUL_REVIEW && effectiveAudience == TargetAudience.MEN &&
                     current.style == VideoStyle.BOUTIQUE_HAUL -> VideoStyle.MENS_EDITORIAL
-                current.template == VideoTemplate.HAUL_REVIEW && audience != TargetAudience.MEN &&
+                current.template == VideoTemplate.HAUL_REVIEW && effectiveAudience != TargetAudience.MEN &&
                     current.style == VideoStyle.MENS_EDITORIAL -> VideoStyle.BOUTIQUE_HAUL
                 else -> current.style
             }
-            current.copy(audience = audience, style = suggestedStyle)
+            val oldVoice = current.voicePersona.resolveVoiceName(current.resolvedAudience)
+            val newVoice = current.voicePersona.resolveVoiceName(effectiveAudience)
+            val clearedScenes = if (oldVoice != newVoice) {
+                current.scenes.map { it.copy(voiceAudioPath = null) }
+            } else {
+                current.scenes
+            }
+            current.copy(
+                audience = audience,
+                detectedAudience = if (audience == TargetAudience.AUTO) current.detectedAudience else audience,
+                style = suggestedStyle,
+                scenes = clearedScenes
+            )
+        }
+    }
+
+    fun updateVoicePersona(persona: VoicePersona) {
+        _draft.update { current ->
+            val oldVoice = current.voicePersona.resolveVoiceName(current.resolvedAudience)
+            val newVoice = persona.resolveVoiceName(current.resolvedAudience)
+            val updatedScenes = if (oldVoice != newVoice) {
+                current.scenes.map { it.copy(voiceAudioPath = null) }
+            } else {
+                current.scenes
+            }
+            current.copy(voicePersona = persona, scenes = updatedScenes)
+        }
+    }
+
+    fun updateVoiceoverEnabled(enabled: Boolean) {
+        _draft.update { it.copy(voiceoverEnabled = enabled) }
+    }
+
+    fun dismissVoiceoverError() {
+        if (_voiceoverState.value is VoiceoverGenState.Error) {
+            _voiceoverState.value = VoiceoverGenState.Idle
         }
     }
 
@@ -229,7 +297,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
             val nextCta = if (!current.hasCustomCta) template.defaultCta else current.ctaText
             val nextStyle = when (template) {
                 VideoTemplate.HAUL_REVIEW ->
-                    if (current.audience == TargetAudience.MEN) VideoStyle.MENS_EDITORIAL else VideoStyle.BOUTIQUE_HAUL
+                    if (current.resolvedAudience == TargetAudience.MEN) VideoStyle.MENS_EDITORIAL else VideoStyle.BOUTIQUE_HAUL
                 VideoTemplate.STUDIO_PROMO ->
                     if (current.style == VideoStyle.BOUTIQUE_HAUL || current.style == VideoStyle.MENS_EDITORIAL) {
                         VideoStyle.LUXURY_DARK
@@ -273,6 +341,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
         _draft.value = StudioDraft()
         _aiState.value = AiDirectorState.Idle
         _aiImageState.value = AiImageGenState.Idle
+        _voiceoverState.value = VoiceoverGenState.Idle
         _renderState.value = RenderState.Idle
         _activeTab.value = StudioTab.CREATE
     }
@@ -293,6 +362,9 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
             musicVolume = project.musicVolume,
             language = project.language,
             audience = project.audience,
+            detectedAudience = project.audience.takeIf { it != TargetAudience.AUTO },
+            voicePersona = project.voicePersona,
+            voiceoverEnabled = project.voiceoverEnabled,
             template = project.template,
             photoPaths = project.photoPaths,
             scenes = project.scenes,
@@ -305,7 +377,12 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
     fun updateScene(updated: VideoScene) {
         _draft.update { current ->
             current.copy(
-                scenes = current.scenes.map { if (it.id == updated.id) updated else it }
+                scenes = current.scenes.map { old ->
+                    if (old.id == updated.id) {
+                        val speechChanged = old.spokenScript != updated.spokenScript || old.narration != updated.narration
+                        if (speechChanged) updated.copy(voiceAudioPath = null) else updated
+                    } else old
+                }
             )
         }
     }
@@ -381,9 +458,18 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                     template = current.template
                 )
 
-                _draft.update {
-                    it.copy(
+                _draft.update { prev ->
+                    val detected = storyboard.detectedAudience.takeIf { it != TargetAudience.AUTO }
+                        ?: prev.resolvedAudience
+                    val suggestedStyle = if (prev.audience == TargetAudience.AUTO && prev.template == VideoTemplate.HAUL_REVIEW) {
+                        if (detected == TargetAudience.MEN) VideoStyle.MENS_EDITORIAL else VideoStyle.BOUTIQUE_HAUL
+                    } else {
+                        prev.style
+                    }
+                    prev.copy(
                         title = storyboard.title,
+                        detectedAudience = detected,
+                        style = suggestedStyle,
                         scenes = storyboard.scenes
                     )
                 }
@@ -391,9 +477,14 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                 _activeTab.value = StudioTab.STORYBOARD
 
                 if (autoRenderAfter) {
-                    renderCurrentVideo()
+                    if (_draft.value.voiceoverEnabled) {
+                        generateAllVoiceovers(renderAfter = true)
+                    } else {
+                        renderCurrentVideo()
+                    }
                 } else {
-                    _messages.tryEmit("AI storyboard ready (${storyboard.scenes.sumOf { it.durationSec }}s)!")
+                    val voiceTag = _draft.value.activeVoiceLabel
+                    _messages.tryEmit("AI storyboard ready • ${_draft.value.resolvedAudience.shortLabel} • $voiceTag!")
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI storyboard timed out", e)
@@ -434,7 +525,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                     referencePhoto = refBmp,
                     productName = current.productName,
                     userDetails = listOf(current.userPrompt, scene.headline).filter { it.isNotBlank() }.joinToString(" • "),
-                    audience = current.audience,
+                    audience = current.resolvedAudience,
                     role = scene.visualRole,
                     aspectRatio = current.aspectRatio
                 )
@@ -489,7 +580,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                     _aiImageState.value = AiImageGenState.Generating(
                         currentIndex = idx + 1,
                         totalCount = toGenerate.size,
-                        label = "${scene.visualRole.label} (${current.audience.shortLabel})"
+                        label = "${scene.visualRole.label} (${current.resolvedAudience.shortLabel})"
                     )
                     val refPath = current.photoPaths.getOrNull(
                         scene.photoIndex.coerceIn(0, (current.photoPaths.size - 1).coerceAtLeast(0))
@@ -503,7 +594,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                             referencePhoto = refBmp,
                             productName = current.productName,
                             userDetails = listOf(current.userPrompt, scene.headline).filter { it.isNotBlank() }.joinToString(" • "),
-                            audience = current.audience,
+                            audience = current.resolvedAudience,
                             role = scene.visualRole,
                             aspectRatio = current.aspectRatio
                         )
@@ -564,6 +655,114 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
         _messages.tryEmit("Reverted scene to your original photo.")
     }
 
+    fun generateVoiceoverForScene(sceneId: String) {
+        val current = _draft.value
+        val scene = current.scenes.firstOrNull { it.id == sceneId } ?: return
+        val spokenText = scene.spokenScript.ifBlank { scene.narration }.ifBlank { scene.headline }
+        if (spokenText.isBlank()) {
+            _voiceoverState.value = VoiceoverGenState.Error("This scene has no script to speak. Tap Edit Scene first.")
+            return
+        }
+        viewModelScope.launch {
+            _voiceoverState.value = VoiceoverGenState.Generating(
+                currentIndex = 1,
+                totalCount = 1,
+                label = "${current.activeVoiceLabel} • ${scene.visualRole.label}"
+            )
+            try {
+                val pcm = voiceoverService.synthesizeSceneVoice(
+                    spokenText = spokenText,
+                    resolvedAudience = current.resolvedAudience,
+                    voicePersona = current.voicePersona,
+                    language = current.language
+                )
+                val wavPath = repository.saveSceneVoicePcm(scene.id, pcm, BackgroundMusicSynth.SAMPLE_RATE)
+                _draft.update { draftNow ->
+                    draftNow.copy(
+                        scenes = draftNow.scenes.map { s ->
+                            if (s.id == scene.id) s.copy(voiceAudioPath = wavPath) else s
+                        }
+                    )
+                }
+                _voiceoverState.value = VoiceoverGenState.Idle
+                _messages.tryEmit("${current.activeVoiceLabel} ready for this scene!")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Voiceover gen failed for scene $sceneId", e)
+                _voiceoverState.value = VoiceoverGenState.Error(formatVoiceoverError(e))
+            }
+        }
+    }
+
+    fun generateAllVoiceovers(renderAfter: Boolean = false) {
+        val current = _draft.value
+        if (current.scenes.isEmpty()) {
+            _voiceoverState.value = VoiceoverGenState.Error("Generate storyboard scenes first.")
+            return
+        }
+        val missing = current.scenes.filter { scene ->
+            val path = scene.voiceAudioPath
+            val text = scene.spokenScript.ifBlank { scene.narration }.ifBlank { scene.headline }
+            text.isNotBlank() && (path.isNullOrBlank() || !File(path).exists())
+        }
+        if (missing.isEmpty()) {
+            if (renderAfter) {
+                renderCurrentVideo()
+            } else {
+                _messages.tryEmit("All scene voiceovers are already ready!")
+            }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                missing.forEachIndexed { idx, scene ->
+                    val spokenText = scene.spokenScript.ifBlank { scene.narration }.ifBlank { scene.headline }
+                    _voiceoverState.value = VoiceoverGenState.Generating(
+                        currentIndex = idx + 1,
+                        totalCount = missing.size,
+                        label = "${current.activeVoiceLabel} • Scene ${idx + 1}/${missing.size}"
+                    )
+                    val pcm = voiceoverService.synthesizeSceneVoice(
+                        spokenText = spokenText,
+                        resolvedAudience = current.resolvedAudience,
+                        voicePersona = current.voicePersona,
+                        language = current.language
+                    )
+                    val wavPath = repository.saveSceneVoicePcm(scene.id, pcm, BackgroundMusicSynth.SAMPLE_RATE)
+                    _draft.update { draftNow ->
+                        draftNow.copy(
+                            scenes = draftNow.scenes.map { s ->
+                                if (s.id == scene.id) s.copy(voiceAudioPath = wavPath) else s
+                            }
+                        )
+                    }
+                }
+                _voiceoverState.value = VoiceoverGenState.Idle
+                if (renderAfter) {
+                    renderCurrentVideo()
+                } else {
+                    _messages.tryEmit("${current.activeVoiceLabel} ready for all scenes! Tap Render MP4.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Batch voiceover gen failed", e)
+                _voiceoverState.value = VoiceoverGenState.Error(formatVoiceoverError(e))
+            }
+        }
+    }
+
+    private fun formatVoiceoverError(e: Exception): String {
+        val raw = e.localizedMessage ?: e.message ?: "Failed to generate AI voiceover."
+        val lower = raw.lowercase()
+        return when {
+            "app check" in lower ->
+                "$raw\n\nRegister your debug token in Firebase Console → App Check to use AI voiceover on this phone."
+            else -> raw
+        }
+    }
+
     private fun formatImageGenError(e: Exception): String {
         val raw = e.localizedMessage ?: e.message ?: "Failed to generate AI image."
         val lower = raw.lowercase()
@@ -601,7 +800,9 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                     musicMood = current.musicMood,
                     musicVolume = current.musicVolume,
                     language = current.language,
-                    audience = current.audience,
+                    audience = current.resolvedAudience,
+                    voicePersona = current.voicePersona,
+                    voiceoverEnabled = current.voiceoverEnabled,
                     template = current.template,
                     photoPaths = current.photoPaths,
                     scenes = current.scenes,

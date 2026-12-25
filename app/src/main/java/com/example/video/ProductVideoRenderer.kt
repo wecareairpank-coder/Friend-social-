@@ -155,16 +155,36 @@ class ProductVideoRenderer(
             )
         }
 
-        // Compute exact scene timeline
+        // Load optional spoken voiceover PCM per scene (already resampled to 44100 Hz)
+        val sceneVoicePcms: List<ShortArray> = if (project.voiceoverEnabled) {
+            project.scenes.map { scene ->
+                val path = scene.voiceAudioPath
+                if (path.isNullOrBlank()) ShortArray(0) else runCatching { repository.loadWavAsPcm16(path) }.getOrDefault(ShortArray(0))
+            }
+        } else {
+            List(project.scenes.size) { ShortArray(0) }
+        }
+
+        // Compute exact scene timeline (auto-expanding slightly if spoken voiceover needs room)
         var cursorSec = 0f
         val windows = project.scenes.mapIndexed { idx, scene ->
-            val dur = scene.durationSec.coerceAtLeast(2).toFloat()
+            val voiceDurSec = sceneVoicePcms.getOrNull(idx)?.size?.toFloat()?.div(BackgroundMusicSynth.SAMPLE_RATE) ?: 0f
+            val baseDur = scene.durationSec.coerceAtLeast(2).toFloat()
+            val dur = if (voiceDurSec > 0.2f) maxOf(baseDur, voiceDurSec + 0.55f) else baseDur
             val w = SceneWindow(scene, cursorSec, cursorSec + dur, idx)
             cursorSec += dur
             w
         }
         val totalDurationSec = cursorSec.coerceAtLeast(1f)
         val totalFrames = (totalDurationSec * FRAME_RATE).toInt().coerceAtLeast(FRAME_RATE)
+
+        // Build presenter voice label matching resolved audience & voice persona
+        val advisorBadgeLabel = if (project.voiceoverEnabled) {
+            val isMale = project.voicePersona.isMaleFor(project.audience)
+            if (isMale) "Men's Style Advisor" else "Women's Style Advisor"
+        } else {
+            ""
+        }
 
         // Generate crisp thumbnail first from Scene 0 hero frame
         try {
@@ -183,6 +203,7 @@ class ProductVideoRenderer(
                 style = project.style,
                 template = project.template,
                 audience = project.audience,
+                advisorLabel = advisorBadgeLabel,
                 dominantTint = dominantTint,
                 bokehDots = bokehDots,
                 priceOffer = project.priceOffer,
@@ -196,16 +217,32 @@ class ProductVideoRenderer(
             Log.w(TAG, "Thumbnail generation failed", e)
         }
 
-        // Optional synthesized background audio
-        val hasAudio = project.musicMood != MusicMood.SILENT && project.musicVolume > 0.02f
-        val pcmSamples = if (hasAudio) {
-            onProgress(RenderProgressUpdate("Composing background soundtrack…", 0.07f, 0, windows.size))
-            BackgroundMusicSynth.synthesizePcm16(
-                mood = project.musicMood,
-                durationMs = (totalDurationSec * 1000f).toLong(),
-                volume = project.musicVolume,
-                sceneCutTimesMs = windows.drop(1).map { (it.startSec * 1000f).toLong() }
-            )
+        // Synthesize background music and mix with real spoken AI voiceover (auto-ducking music while speaking!)
+        val hasMusic = project.musicMood != MusicMood.SILENT && project.musicVolume > 0.02f
+        val hasAnyVoice = sceneVoicePcms.any { it.isNotEmpty() }
+        val pcmSamples = if (hasMusic || hasAnyVoice) {
+            onProgress(RenderProgressUpdate("Mixing advisor voiceover & music…", 0.07f, 0, windows.size))
+            val totalSamples = (totalDurationSec * BackgroundMusicSynth.SAMPLE_RATE).toInt().coerceAtLeast(1)
+            val musicPcm = if (hasMusic) {
+                BackgroundMusicSynth.synthesizePcm16(
+                    mood = project.musicMood,
+                    durationMs = (totalDurationSec * 1000f).toLong(),
+                    volume = project.musicVolume,
+                    sceneCutTimesMs = windows.drop(1).map { (it.startSec * 1000f).toLong() }
+                )
+            } else {
+                ShortArray(0)
+            }
+            if (hasAnyVoice) {
+                mixVoiceWithDuckedMusic(
+                    totalSamples = totalSamples,
+                    musicPcm = musicPcm,
+                    windows = windows,
+                    sceneVoices = sceneVoicePcms
+                )
+            } else {
+                musicPcm
+            }
         } else {
             ShortArray(0)
         }
@@ -401,6 +438,7 @@ class ProductVideoRenderer(
                         style = project.style,
                         template = project.template,
                         audience = project.audience,
+                        advisorLabel = advisorBadgeLabel,
                         dominantTint = dominantTint,
                         bokehDots = bokehDots,
                         priceOffer = project.priceOffer,
@@ -468,6 +506,7 @@ class ProductVideoRenderer(
         style: VideoStyle,
         template: VideoTemplate,
         audience: TargetAudience,
+        advisorLabel: String,
         dominantTint: Int,
         bokehDots: List<BokehDot>,
         priceOffer: String,
@@ -516,6 +555,7 @@ class ProductVideoRenderer(
                 canvas = canvas,
                 w = w,
                 h = h,
+                timeSec = timeSec,
                 window = prev,
                 totalScenes = windows.size,
                 sceneProgress = 1f,
@@ -527,6 +567,7 @@ class ProductVideoRenderer(
                 style = style,
                 isHaulMode = isHaulMode,
                 audience = audience,
+                advisorLabel = advisorLabel,
                 priceOffer = priceOffer,
                 ctaText = ctaText
             )
@@ -545,6 +586,7 @@ class ProductVideoRenderer(
             canvas = canvas,
             w = w,
             h = h,
+            timeSec = timeSec,
             window = current,
             totalScenes = windows.size,
             sceneProgress = sceneProgress,
@@ -556,6 +598,7 @@ class ProductVideoRenderer(
             style = style,
             isHaulMode = isHaulMode,
             audience = audience,
+            advisorLabel = advisorLabel,
             priceOffer = priceOffer,
             ctaText = ctaText
         )
@@ -689,6 +732,7 @@ class ProductVideoRenderer(
         canvas: Canvas,
         w: Float,
         h: Float,
+        timeSec: Float,
         window: SceneWindow,
         totalScenes: Int,
         sceneProgress: Float,
@@ -700,6 +744,7 @@ class ProductVideoRenderer(
         style: VideoStyle,
         isHaulMode: Boolean,
         audience: TargetAudience,
+        advisorLabel: String,
         priceOffer: String,
         ctaText: String
     ) {
@@ -716,6 +761,7 @@ class ProductVideoRenderer(
         val isLastScene = window.index == totalScenes - 1
         val isTryOnOrOutro = scene.visualRole == SceneVisualRole.TRY_ON ||
             scene.visualRole == SceneVisualRole.CTA_OUTRO ||
+            scene.motion == MotionType.TRY_ON_ZOOM ||
             (isHaulMode && isLastScene)
         val isUnboxingIntro = isHaulMode && (isFirstScene || scene.visualRole == SceneVisualRole.UNBOXING)
         val minDim = min(w, h)
@@ -724,6 +770,16 @@ class ProductVideoRenderer(
         canvas.translate(offsetX, 0f)
         if (scaleBoost != 1f) {
             canvas.scale(scaleBoost, scaleBoost, w * 0.5f, h * 0.46f)
+        }
+
+        // Expressive Shake & Sway card wiggle (like shaking a dress/shirt in front of the camera!)
+        if (scene.motion == MotionType.SHAKE_REVEAL) {
+            val localT = (timeSec - window.startSec).coerceAtLeast(0f)
+            val damping = kotlin.math.exp(-localT * 1.15f).toFloat()
+            val swayAngle = (4.6f * sin(localT * 13.5f) * damping) + 1.1f * sin(localT * 3.1f)
+            val swayShiftX = w * 0.018f * sin(localT * 13.5f) * damping
+            canvas.translate(swayShiftX, 0f)
+            canvas.rotate(swayAngle, w * 0.5f, h * 0.42f)
         }
 
         // Compute product / dress showcase frame rectangle
@@ -771,7 +827,7 @@ class ProductVideoRenderer(
         }
         canvas.drawRoundRect(cardRect, cornerRadius, cornerRadius, cardBgPaint)
 
-        // Clip and draw product / outfit photo with smooth Ken Burns motion
+        // Clip and draw product / outfit photo with smooth Ken Burns / shake / smooth glide motion
         canvas.save()
         val clipPath = Path().apply {
             addRoundRect(cardRect, cornerRadius, cornerRadius, Path.Direction.CW)
@@ -785,6 +841,26 @@ class ProductVideoRenderer(
         val maxPanX = cardRect.width() * 0.042f
         val maxPanY = cardRect.height() * 0.036f
         when (scene.motion) {
+            MotionType.PIN_POINT -> {
+                motionScale = 1.03f + 0.14f * eased
+                panX = maxPanX * 0.35f * (eased - 0.5f)
+                panY = -maxPanY * 0.25f * eased
+            }
+            MotionType.SHAKE_REVEAL -> {
+                val pop = easeOutBack((sceneProgress * 3.5f).coerceIn(0f, 1f))
+                motionScale = 1.02f + 0.07f * pop + 0.04f * eased
+                panX = 0f; panY = 0f
+            }
+            MotionType.SMOOTH_GLIDE -> {
+                motionScale = 1.05f + 0.09f * eased
+                panX = maxPanX * (-0.65f + 1.3f * eased)
+                panY = maxPanY * (0.45f - 0.9f * eased)
+            }
+            MotionType.TRY_ON_ZOOM -> {
+                motionScale = 1.01f + 0.16f * eased
+                panX = 0f
+                panY = -maxPanY * 0.3f * eased
+            }
             MotionType.ZOOM_IN -> {
                 motionScale = 1.0f + 0.11f * eased
                 panX = 0f; panY = 0f
@@ -827,6 +903,45 @@ class ProductVideoRenderer(
         }
         canvas.drawBitmap(photo, null, RectF(drawLeft, drawTop, drawLeft + drawW, drawTop + drawH), imgPaint)
 
+        // Smooth Silk Specular Light Sheen Sweep (highlights smooth fabric / glossy finish!)
+        if (scene.motion == MotionType.SMOOTH_GLIDE || scene.motion == MotionType.TRY_ON_ZOOM) {
+            val sweepPos = -0.4f + 1.8f * ((sceneProgress * 1.15f) % 1f)
+            val sheenX = cardRect.left + cardRect.width() * sweepPos
+            val sheenW = cardRect.width() * 0.34f
+            val sheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    sheenX - sheenW, cardRect.top, sheenX + sheenW, cardRect.bottom,
+                    intArrayOf(
+                        Color.TRANSPARENT,
+                        ColorUtils.setAlphaComponent(Color.WHITE, (alpha * (if (scene.motion == MotionType.SMOOTH_GLIDE) 92f else 54f)).toInt()),
+                        Color.TRANSPARENT
+                    ),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(cardRect, sheenPaint)
+        }
+
+        // Subtle mirror-corner gleam for Wear / Fit Look spotlight scenes
+        if (scene.motion == MotionType.TRY_ON_ZOOM) {
+            val frameGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.STROKE
+                strokeWidth = maxOf(4f, minDim * 0.009f)
+                shader = LinearGradient(
+                    cardRect.left, cardRect.top, cardRect.right, cardRect.bottom,
+                    ColorUtils.setAlphaComponent(Color.WHITE, (alpha * 190f).toInt()),
+                    ColorUtils.setAlphaComponent(style.accentHex.toInt(), (alpha * 170f).toInt()),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            val inset = minDim * 0.022f
+            canvas.drawRoundRect(
+                RectF(cardRect.left + inset, cardRect.top + inset, cardRect.right - inset, cardRect.bottom - inset),
+                cornerRadius * 0.7f, cornerRadius * 0.7f, frameGlow
+            )
+        }
+
         // Subtle inner bottom vignette inside photo card for polish
         val vigPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
@@ -837,6 +952,35 @@ class ProductVideoRenderer(
             )
         }
         canvas.drawRect(cardRect, vigPaint)
+
+        // Animated Callout Pin Pointer directly on the dress / product!
+        if (scene.motion == MotionType.PIN_POINT) {
+            val pinText = scene.pinLabel.ifBlank { scene.badge.ifBlank { "Check This Detail" } }
+            drawAnimatedPinCallout(
+                canvas = canvas,
+                cardRect = cardRect,
+                sceneProgress = sceneProgress,
+                timeSec = timeSec,
+                label = pinText,
+                style = style,
+                alpha = alpha,
+                minDim = minDim
+            )
+        }
+
+        // Live Presenter Advisor Pill with Animated Equalizer Bars (top-right inside card)
+        if (advisorLabel.isNotBlank()) {
+            drawAdvisorEqualizerBadge(
+                canvas = canvas,
+                cardRect = cardRect,
+                label = advisorLabel,
+                timeSec = timeSec,
+                style = style,
+                alpha = alpha,
+                minDim = minDim
+            )
+        }
+
         canvas.restore()
 
         // Crisp accent rim stroke around product card
@@ -1280,6 +1424,173 @@ class ProductVideoRenderer(
         } catch (_: Exception) {
             fallback
         }
+    }
+
+    private fun drawAnimatedPinCallout(
+        canvas: Canvas,
+        cardRect: RectF,
+        sceneProgress: Float,
+        timeSec: Float,
+        label: String,
+        style: VideoStyle,
+        alpha: Float,
+        minDim: Float
+    ) {
+        val pop = easeOutBack(((sceneProgress - 0.06f) * 3.8f).coerceIn(0f, 1f))
+        if (pop <= 0.01f) return
+
+        val pinX = cardRect.left + cardRect.width() * 0.40f
+        val pinY = cardRect.top + cardRect.height() * 0.46f
+        val pulse = (timeSec * 1.4f) % 1f
+        val ringR = minDim * (0.025f + 0.055f * pulse)
+        val ringAlpha = ((1f - pulse) * alpha * 185f).toInt().coerceIn(0, 200)
+
+        // Pulsing radar ring
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.STROKE
+            strokeWidth = maxOf(3f, minDim * 0.006f)
+            color = ColorUtils.setAlphaComponent(style.accentHex.toInt(), ringAlpha)
+        }
+        canvas.drawCircle(pinX, pinY, ringR, ringPaint)
+
+        // Leader connector line to floating tag
+        val elbowX = pinX + cardRect.width() * 0.14f
+        val elbowY = pinY - cardRect.height() * 0.11f
+        val lineEndX = elbowX + cardRect.width() * 0.08f
+        val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.STROKE
+            strokeWidth = maxOf(3f, minDim * 0.0055f)
+            strokeCap = Paint.Cap.ROUND
+            color = ColorUtils.setAlphaComponent(Color.WHITE, (alpha * pop * 245f).toInt())
+        }
+        canvas.drawLine(pinX, pinY, elbowX, elbowY, linePaint)
+        canvas.drawLine(elbowX, elbowY, lineEndX, elbowY, linePaint)
+
+        // Crisp glowing pin anchor dot
+        val dotOuter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ColorUtils.setAlphaComponent(style.accentHex.toInt(), (alpha * pop * 255f).toInt())
+        }
+        val dotInner = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ColorUtils.setAlphaComponent(Color.WHITE, (alpha * pop * 255f).toInt())
+        }
+        canvas.drawCircle(pinX, pinY, minDim * 0.021f * pop, dotOuter)
+        canvas.drawCircle(pinX, pinY, minDim * 0.010f * pop, dotInner)
+
+        // Floating pin label pill
+        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = displayTypeface
+            textSize = minDim * 0.036f
+            color = ColorUtils.setAlphaComponent(Color.WHITE, (alpha * pop * 255f).toInt())
+        }
+        val tw = textPaint.measureText(label)
+        val padH = minDim * 0.032f
+        val padV = minDim * 0.018f
+        val pillW = min(cardRect.right - lineEndX - minDim * 0.02f, tw + padH * 2f).coerceAtLeast(minDim * 0.16f)
+        val pillH = textPaint.textSize + padV * 2f
+        val pillLeft = lineEndX.coerceAtMost(cardRect.right - pillW - minDim * 0.02f)
+        val pillRect = RectF(pillLeft, elbowY - pillH * 0.5f, pillLeft + pillW, elbowY + pillH * 0.5f)
+        val pillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                pillRect.left, pillRect.top, pillRect.right, pillRect.bottom,
+                ColorUtils.setAlphaComponent(style.accentHex.toInt(), (alpha * pop * 245f).toInt()),
+                ColorUtils.setAlphaComponent(style.secondaryHex.toInt(), (alpha * pop * 245f).toInt()),
+                Shader.TileMode.CLAMP
+            )
+        }
+        val pillStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.style = Paint.Style.STROKE
+            strokeWidth = 3f
+            color = ColorUtils.setAlphaComponent(Color.WHITE, (alpha * pop * 235f).toInt())
+        }
+        canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBg)
+        canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillStroke)
+        val bl = pillRect.centerY() - (textPaint.descent() + textPaint.ascent()) * 0.5f
+        canvas.drawText(label, pillRect.left + (pillW - tw) * 0.5f, bl, textPaint)
+    }
+
+    private fun drawAdvisorEqualizerBadge(
+        canvas: Canvas,
+        cardRect: RectF,
+        label: String,
+        timeSec: Float,
+        style: VideoStyle,
+        alpha: Float,
+        minDim: Float
+    ) {
+        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = bodyTypeface
+            textSize = minDim * 0.027f
+            color = ColorUtils.setAlphaComponent(Color.WHITE, (alpha * 245f).toInt())
+        }
+        val tw = textPaint.measureText(label)
+        val eqWidth = minDim * 0.044f
+        val padH = minDim * 0.024f
+        val pillW = eqWidth + tw + padH * 2.2f
+        val pillH = minDim * 0.056f
+        val right = cardRect.right - minDim * 0.024f
+        val top = cardRect.top + minDim * 0.024f
+        val rect = RectF(right - pillW, top, right, top + pillH)
+
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ColorUtils.setAlphaComponent(Color.BLACK, (alpha * 145f).toInt())
+        }
+        canvas.drawRoundRect(rect, pillH * 0.5f, pillH * 0.5f, bgPaint)
+
+        // 3 lively bouncing equalizer bars
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ColorUtils.setAlphaComponent(style.secondaryHex.toInt(), (alpha * 255f).toInt())
+        }
+        val barW = maxOf(3f, minDim * 0.006f)
+        val eqStartX = rect.left + padH
+        for (b in 0 until 3) {
+            val hFrac = 0.35f + 0.62f * kotlin.math.abs(sin(timeSec * (8.5f + b * 2.3f) + b * 1.1f))
+            val bh = pillH * 0.48f * hFrac
+            val bx = eqStartX + b * (barW * 1.75f)
+            val by = rect.centerY() - bh * 0.5f
+            canvas.drawRoundRect(RectF(bx, by, bx + barW, by + bh), barW * 0.5f, barW * 0.5f, barPaint)
+        }
+        val bl = rect.centerY() - (textPaint.descent() + textPaint.ascent()) * 0.5f
+        canvas.drawText(label, rect.left + padH + eqWidth, bl, textPaint)
+    }
+
+    private fun mixVoiceWithDuckedMusic(
+        totalSamples: Int,
+        musicPcm: ShortArray,
+        windows: List<SceneWindow>,
+        sceneVoices: List<ShortArray>
+    ): ShortArray {
+        val voiceTrack = FloatArray(totalSamples)
+        val voiceActive = BooleanArray(totalSamples)
+        val sr = BackgroundMusicSynth.SAMPLE_RATE
+
+        windows.forEachIndexed { idx, win ->
+            val v = sceneVoices.getOrNull(idx) ?: return@forEachIndexed
+            if (v.isEmpty()) return@forEachIndexed
+            val startIdx = ((win.startSec + 0.16f) * sr).toInt().coerceIn(0, totalSamples - 1)
+            val maxLen = min(v.size, totalSamples - startIdx)
+            for (i in 0 until maxLen) {
+                val sample = v[i] / 32768f
+                voiceTrack[startIdx + i] = (voiceTrack[startIdx + i] + sample).coerceIn(-1f, 1f)
+                voiceActive[startIdx + i] = true
+            }
+        }
+
+        // Smooth ducking gain envelope (0.22x music while speaking, 1.0x during pauses/outro)
+        val out = ShortArray(totalSamples)
+        var duckGain = 1.0f
+        val attackCoeff = 0.0022f
+        val releaseCoeff = 0.00028f
+
+        for (i in 0 until totalSamples) {
+            val targetDuck = if (voiceActive[i]) 0.22f else 1.0f
+            val coeff = if (targetDuck < duckGain) attackCoeff else releaseCoeff
+            duckGain += (targetDuck - duckGain) * coeff
+
+            val musicSample = if (i < musicPcm.size) (musicPcm[i] / 32768f) * duckGain else 0f
+            val combined = (voiceTrack[i] * 0.96f + musicSample).coerceIn(-0.98f, 0.98f)
+            out[i] = (combined * Short.MAX_VALUE).toInt().toShort()
+        }
+        return out
     }
 
     private fun easeInOutSine(t: Float): Float = (-(cos(PI * t) - 1.0) / 2.0).toFloat()

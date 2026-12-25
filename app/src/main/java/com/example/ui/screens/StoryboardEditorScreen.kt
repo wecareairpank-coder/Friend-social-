@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.media.MediaPlayer
 import android.speech.tts.TextToSpeech
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -37,9 +38,11 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.VolumeOff
@@ -59,6 +62,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -92,6 +97,7 @@ import com.example.data.TransitionType
 import com.example.data.VideoProject
 import com.example.data.VideoScene
 import com.example.data.VideoTemplate
+import com.example.data.VoicePersona
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CoralFlame
 import com.example.ui.theme.EmeraldSuccess
@@ -103,6 +109,7 @@ import com.example.ui.theme.StudioSurfaceElevated
 import com.example.ui.viewmodel.AiImageGenState
 import com.example.ui.viewmodel.RenderState
 import com.example.ui.viewmodel.StudioDraft
+import com.example.ui.viewmodel.VoiceoverGenState
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Locale
@@ -112,11 +119,17 @@ fun StoryboardEditorScreen(
     draft: StudioDraft,
     renderState: RenderState,
     aiImageState: AiImageGenState,
+    voiceoverState: VoiceoverGenState,
     onUpdateScene: (VideoScene) -> Unit,
     onAddScene: () -> Unit,
     onRemoveScene: (String) -> Unit,
     onMoveScene: (Int, Int) -> Unit,
     onMusicVolumeChange: (Float) -> Unit,
+    onVoicePersonaChange: (VoicePersona) -> Unit,
+    onVoiceoverEnabledChange: (Boolean) -> Unit,
+    onGenerateAllVoiceovers: () -> Unit,
+    onGenerateVoiceoverForScene: (String) -> Unit,
+    onDismissVoiceoverError: () -> Unit,
     onRenderVideo: () -> Unit,
     onCancelRender: () -> Unit,
     onDismissRenderState: () -> Unit,
@@ -133,6 +146,7 @@ fun StoryboardEditorScreen(
     var isPreviewPlaying by remember { mutableStateOf(false) }
     var previewSceneIndex by remember { mutableIntStateOf(0) }
     var voicePreviewEnabled by remember { mutableStateOf(true) }
+    var activePlayer by remember { mutableStateOf<MediaPlayer?>(null) }
 
     var ttsReady by remember { mutableStateOf(false) }
     val tts = remember {
@@ -149,25 +163,59 @@ fun StoryboardEditorScreen(
     DisposableEffect(Unit) {
         onDispose {
             runCatching {
+                activePlayer?.stop()
+                activePlayer?.release()
+                activePlayer = null
+            }
+            runCatching {
                 tts.stop()
                 tts.shutdown()
             }
         }
     }
 
-    LaunchedEffect(isPreviewPlaying, previewSceneIndex, draft.scenes) {
+    LaunchedEffect(isPreviewPlaying, previewSceneIndex, draft.scenes, voicePreviewEnabled) {
+        runCatching {
+            activePlayer?.stop()
+            activePlayer?.release()
+            activePlayer = null
+        }
         if (!isPreviewPlaying || draft.scenes.isEmpty()) {
             runCatching { tts.stop() }
             return@LaunchedEffect
         }
         val safeIdx = previewSceneIndex.coerceIn(0, draft.scenes.lastIndex)
         val scene = draft.scenes[safeIdx]
-        if (voicePreviewEnabled && ttsReady && scene.narration.isNotBlank()) {
-            runCatching {
-                tts.speak(scene.narration, TextToSpeech.QUEUE_FLUSH, null, scene.id)
+        var waitMs = scene.durationSec.coerceAtLeast(2) * 1000L
+
+        val wavPath = scene.voiceAudioPath?.takeIf { File(it).exists() }
+        if (voicePreviewEnabled && wavPath != null) {
+            runCatching { tts.stop() }
+            val mp = runCatching {
+                MediaPlayer().apply {
+                    setDataSource(wavPath)
+                    prepare()
+                    val durMs = duration.toLong()
+                    if (durMs > waitMs) waitMs = durMs + 300L
+                    start()
+                }
+            }.getOrNull()
+            activePlayer = mp
+        } else if (voicePreviewEnabled && ttsReady) {
+            val previewText = scene.spokenScript.ifBlank { scene.narration }
+            if (previewText.isNotBlank()) {
+                runCatching {
+                    tts.speak(previewText, TextToSpeech.QUEUE_FLUSH, null, scene.id)
+                }
             }
         }
-        delay(scene.durationSec.coerceAtLeast(2) * 1000L)
+
+        delay(waitMs)
+        runCatching {
+            activePlayer?.stop()
+            activePlayer?.release()
+            activePlayer = null
+        }
         if (safeIdx < draft.scenes.lastIndex) {
             previewSceneIndex = safeIdx + 1
         } else {
@@ -262,7 +310,7 @@ fun StoryboardEditorScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${draft.template.label} • ${draft.audience.shortLabel} • ${draft.scenes.size} scenes • ${draft.totalSceneDurationSec}s",
+                            text = "${draft.resolvedAudience.shortLabel} • ${draft.activeVoiceLabel} • ${draft.scenes.size} scenes (${draft.totalSceneDurationSec}s)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -442,7 +490,7 @@ fun StoryboardEditorScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
                                         ) {
-                                            if (draft.audience != TargetAudience.MEN) {
+                                            if (draft.resolvedAudience != TargetAudience.MEN) {
                                                 Icon(
                                                     Icons.Default.Favorite,
                                                     contentDescription = null,
@@ -577,6 +625,142 @@ fun StoryboardEditorScreen(
                 }
             }
 
+            // AI Advisor Voiceover Card (Baked into Exported MP4)
+            item {
+                val voiceBusy = voiceoverState is VoiceoverGenState.Generating
+                val voiceReadyCount = draft.voiceReadyCount
+                Surface(
+                    color = StudioSurface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, CoralFlame.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                Icons.Default.RecordVoiceOver,
+                                contentDescription = null,
+                                tint = CoralFlame,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${draft.activeVoiceLabel} (In MP4)",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = "$voiceReadyCount/${draft.scenes.size} scenes voice ready • ${draft.language.label}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (voiceReadyCount == draft.scenes.size && draft.scenes.isNotEmpty()) EmeraldSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = draft.voiceoverEnabled,
+                                onCheckedChange = onVoiceoverEnabledChange,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.White,
+                                    checkedTrackColor = CoralFlame
+                                ),
+                                modifier = Modifier.testTag("storyboard_voiceover_switch")
+                            )
+                        }
+
+                        if (draft.voiceoverEnabled) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                VoicePersona.entries.forEach { persona ->
+                                    val selected = draft.voicePersona == persona
+                                    Surface(
+                                        color = if (selected) CoralFlame.copy(alpha = 0.22f) else StudioSurfaceElevated,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(
+                                            if (selected) 1.5.dp else 1.dp,
+                                            if (selected) CoralFlame else StudioOutline
+                                        ),
+                                        onClick = { onVoicePersonaChange(persona) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("editor_voice_${persona.name.lowercase()}")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                            Text(
+                                                text = persona.shortLabel,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = if (selected) CoralFlame else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (voiceoverState is VoiceoverGenState.Error) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        modifier = Modifier.padding(10.dp)
+                                    ) {
+                                        Text(
+                                            text = voiceoverState.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = onDismissVoiceoverError) {
+                                            Text("OK")
+                                        }
+                                    }
+                                }
+                            }
+
+                            Button(
+                                enabled = !voiceBusy,
+                                onClick = onGenerateAllVoiceovers,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = CoralFlame),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("generate_all_voiceovers_button")
+                            ) {
+                                if (voiceBusy) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Generating Advisor Voice…")
+                                } else {
+                                    Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        if (voiceReadyCount == draft.scenes.size && draft.scenes.isNotEmpty()) {
+                                            "All Advisor Voices Ready"
+                                        } else {
+                                            "Generate ${draft.activeVoiceLabel} (All Scenes)"
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Optional AI Haul Try-On & Unboxing Visual Generator Card
             item {
                 val aiGenBusy = aiImageState is AiImageGenState.Generating
@@ -594,7 +778,7 @@ fun StoryboardEditorScreen(
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AmberGold, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "AI ${draft.audience.shortLabel} Haul & Mirror Try-On Frames",
+                                text = "AI ${draft.resolvedAudience.shortLabel} Haul & Mirror Try-On Frames",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                             )
                         }
@@ -710,10 +894,11 @@ fun StoryboardEditorScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.horizontalScroll(rememberScrollState())
                             ) {
                                 Text(
-                                    text = "Scene ${index + 1} • ${scene.durationSec}s",
+                                    text = "S${index + 1} • ${scene.durationSec}s",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = AmberGold
                                 )
@@ -722,11 +907,25 @@ fun StoryboardEditorScreen(
                                     shape = RoundedCornerShape(6.dp)
                                 ) {
                                     Text(
-                                        text = scene.visualRole.label,
+                                        text = scene.motion.label,
                                         style = MaterialTheme.typography.labelSmall,
                                         color = CoralFlame,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
+                                }
+                                val hasVoice = !scene.voiceAudioPath.isNullOrBlank() && File(scene.voiceAudioPath).exists()
+                                if (hasVoice) {
+                                    Surface(
+                                        color = EmeraldSuccess.copy(alpha = 0.18f),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Voice",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = EmeraldSuccess,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
                                 }
                             }
                             Spacer(Modifier.height(2.dp))
@@ -736,6 +935,26 @@ fun StoryboardEditorScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (scene.pinLabel.isNotBlank()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.PushPin,
+                                        contentDescription = null,
+                                        tint = AmberGold,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = scene.pinLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AmberGold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                             if (scene.subtitle.isNotBlank()) {
                                 Text(
                                     text = scene.subtitle,
@@ -749,6 +968,19 @@ fun StoryboardEditorScreen(
 
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Row {
+                                IconButton(
+                                    enabled = voiceoverState !is VoiceoverGenState.Generating,
+                                    onClick = { onGenerateVoiceoverForScene(scene.id) },
+                                    modifier = Modifier.testTag("generate_scene_voice_$index")
+                                ) {
+                                    val hasVoice = !scene.voiceAudioPath.isNullOrBlank() && File(scene.voiceAudioPath).exists()
+                                    Icon(
+                                        Icons.Default.RecordVoiceOver,
+                                        contentDescription = "Generate advisor voice for scene ${index + 1}",
+                                        tint = if (hasVoice) EmeraldSuccess else CoralFlame,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                                 IconButton(
                                     enabled = aiImageState !is AiImageGenState.Generating,
                                     onClick = { onGenerateAiImageForScene(scene.id) },
@@ -856,6 +1088,35 @@ fun StoryboardEditorScreen(
                 onUpdateScene(updated)
                 editingScene = null
             }
+        )
+    }
+
+    // AI Voiceover Generation Progress Dialog
+    if (voiceoverState is VoiceoverGenState.Generating) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Recording AI Advisor Voice…") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = voiceoverState.label,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    LinearProgressIndicator(
+                        color = CoralFlame,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                    Text(
+                        text = "Synthesizing spoken audio (${voiceoverState.currentIndex}/${voiceoverState.totalCount}) to mix inside your MP4…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = { }
         )
     }
 
@@ -982,7 +1243,9 @@ private fun EditSceneDialog(
     var headline by remember(scene.id) { mutableStateOf(scene.headline) }
     var subtitle by remember(scene.id) { mutableStateOf(scene.subtitle) }
     var badge by remember(scene.id) { mutableStateOf(scene.badge) }
+    var pinLabel by remember(scene.id) { mutableStateOf(scene.pinLabel) }
     var narration by remember(scene.id) { mutableStateOf(scene.narration) }
+    var spokenScript by remember(scene.id) { mutableStateOf(scene.spokenScript.ifBlank { scene.narration }) }
     var durationSec by remember(scene.id) { mutableIntStateOf(scene.durationSec) }
     var motion by remember(scene.id) { mutableStateOf(scene.motion) }
     var transition by remember(scene.id) { mutableStateOf(scene.transition) }
@@ -1032,9 +1295,23 @@ private fun EditSceneDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
+                    value = pinLabel,
+                    onValueChange = { pinLabel = it },
+                    label = { Text("Pin Callout Label (e.g. Soft Cotton)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = spokenScript,
+                    onValueChange = { spokenScript = it },
+                    label = { Text("Spoken Advisor Script (In MP4 Voice)") },
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
                     value = narration,
                     onValueChange = { narration = it },
-                    label = { Text("Voiceover Note (Preview)") },
+                    label = { Text("Caption / Narration Note") },
                     maxLines = 3,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1043,7 +1320,7 @@ private fun EditSceneDialog(
                     Text("Duration: ${durationSec}s", style = MaterialTheme.typography.labelLarge)
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = { if (durationSec > 2) durationSec-- }) { Text("−") }
-                    TextButton(onClick = { if (durationSec < 10) durationSec++ }) { Text("+") }
+                    TextButton(onClick = { if (durationSec < 12) durationSec++ }) { Text("+") }
                 }
 
                 Text("Scene Role", style = MaterialTheme.typography.labelMedium)
@@ -1115,7 +1392,9 @@ private fun EditSceneDialog(
                             headline = headline.trim(),
                             subtitle = subtitle.trim(),
                             badge = badge.trim(),
+                            pinLabel = pinLabel.trim(),
                             narration = narration.trim(),
+                            spokenScript = spokenScript.trim(),
                             durationSec = durationSec,
                             motion = motion,
                             transition = transition,

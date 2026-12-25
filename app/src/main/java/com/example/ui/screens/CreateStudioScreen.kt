@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,6 +46,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -76,6 +79,7 @@ import com.example.data.TargetAudience
 import com.example.data.VideoAspectRatio
 import com.example.data.VideoStyle
 import com.example.data.VideoTemplate
+import com.example.data.VoicePersona
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CoralFlame
 import com.example.ui.theme.RosePulse
@@ -94,6 +98,8 @@ fun CreateStudioScreen(
     onAddPhotos: (List<android.net.Uri>) -> Unit,
     onRemovePhoto: (Int) -> Unit,
     onAudienceChange: (TargetAudience) -> Unit,
+    onVoicePersonaChange: (VoicePersona) -> Unit,
+    onVoiceoverEnabledChange: (Boolean) -> Unit,
     onTemplateChange: (VideoTemplate) -> Unit,
     onProductNameChange: (String) -> Unit,
     onPromptChange: (String) -> Unit,
@@ -191,9 +197,9 @@ fun CreateStudioScreen(
                             color = Color.White
                         )
                         Text(
-                            text = "Haul reviews for Women, Men & Products — unbox, showcase, try-on & CTA MP4.",
+                            text = "Upload 1 plain photo — AI auto-detects Men/Women, pins & shakes the item, and speaks in a matching voice.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.82f)
+                            color = Color.White.copy(alpha = 0.85f)
                         )
                     }
                 }
@@ -246,12 +252,12 @@ fun CreateStudioScreen(
 
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        text = "For Which Category?",
+                        text = "For Which Category? (Auto detects Men / Women from photo)",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                         TargetAudience.entries.forEach { audience ->
                             val selected = draft.audience == audience
                             Surface(
@@ -267,14 +273,84 @@ fun CreateStudioScreen(
                                     .height(48.dp)
                                     .testTag("audience_${audience.name.lowercase()}")
                             ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
                                     Text(
                                         text = audience.shortLabel,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                         color = if (selected) AmberGold else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            Icons.Default.RecordVoiceOver,
+                            contentDescription = null,
+                            tint = CoralFlame,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "AI Voiceover inside MP4",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = if (draft.voiceoverEnabled) {
+                                    "Auto matches Male/Female voice & ducks music"
+                                } else {
+                                    "Music only (no spoken narration in MP4)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = draft.voiceoverEnabled,
+                            onCheckedChange = onVoiceoverEnabledChange,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = CoralFlame
+                            ),
+                            modifier = Modifier.testTag("studio_voiceover_switch")
+                        )
+                    }
+
+                    if (draft.voiceoverEnabled) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            VoicePersona.entries.forEach { persona ->
+                                val selected = draft.voicePersona == persona
+                                Surface(
+                                    color = if (selected) CoralFlame.copy(alpha = 0.20f) else StudioSurfaceElevated,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(
+                                        if (selected) 1.5.dp else 1.dp,
+                                        if (selected) CoralFlame else StudioOutline
+                                    ),
+                                    onClick = { onVoicePersonaChange(persona) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("voice_persona_${persona.name.lowercase()}")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                        Text(
+                                            text = persona.shortLabel,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = if (selected) CoralFlame else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -395,6 +471,7 @@ fun CreateStudioScreen(
                         placeholder = {
                             Text(
                                 when (draft.audience) {
+                                    TargetAudience.AUTO -> "e.g. Cotton Panjabi / Kurti Set / Product"
                                     TargetAudience.WOMEN -> "e.g. Floral Top & Palazzo Set"
                                     TargetAudience.MEN -> "e.g. Premium Cotton Panjabi / Shirt"
                                     TargetAudience.UNISEX_PRODUCT -> "e.g. Wireless Earbuds Combo"
@@ -418,6 +495,7 @@ fun CreateStudioScreen(
                         placeholder = {
                             Text(
                                 when (draft.audience) {
+                                    TargetAudience.AUTO -> "e.g. Soft fabric, comfortable fitting, price 890 taka, cash on delivery…"
                                     TargetAudience.WOMEN -> "e.g. Soft georgette top with flared white palazzo, comfortable party wear, under 700, cash on delivery…"
                                     TargetAudience.MEN -> "e.g. Slim fit breathable linen shirt, wrinkle-free fabric, everyday & office look, size M-XXL…"
                                     TargetAudience.UNISEX_PRODUCT -> "e.g. Lightweight combo pack, waterproof, 1 year warranty, today only 30% discount…"
