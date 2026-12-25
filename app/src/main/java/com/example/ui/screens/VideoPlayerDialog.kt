@@ -123,20 +123,21 @@ fun VideoPlayerDialog(
                     Text(
                         text = project.title,
                         style = MaterialTheme.typography.titleLarge,
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "${project.targetDurationSec}s • ${project.aspectRatio.label} • ${project.style.label}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = Color(0xFFB5BDC9)
                     )
                 }
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier.testTag("player_close_button")
                 ) {
-                    Icon(Icons.Default.Close, contentDescription = "Close player")
+                    Icon(Icons.Default.Close, contentDescription = "Close player", tint = Color.White)
                 }
             }
 
@@ -273,14 +274,15 @@ fun VideoPlayerDialog(
                 Button(
                     onClick = onSaveToGallery,
                     shape = RoundedCornerShape(14.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.2f)
                         .height(48.dp)
                         .testTag("player_save_gallery_button")
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Download MP4", fontWeight = FontWeight.SemiBold)
+                    Text("Download MP4", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                 }
 
                 Button(

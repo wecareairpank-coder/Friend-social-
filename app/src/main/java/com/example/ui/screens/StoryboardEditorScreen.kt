@@ -625,7 +625,103 @@ fun StoryboardEditorScreen(
                 }
             }
 
-            // AI Advisor Voiceover Card (Baked into Exported MP4)
+            // Prominent AI Human Model / Wearing & Using Demo Card (right below Preview!)
+            item {
+                val aiGenBusy = aiImageState is AiImageGenState.Generating
+                val humanReady = draft.aiFrameCount
+                Surface(
+                    color = StudioSurface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.2.dp, AmberGold.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AmberGold, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "AI Human Demo • Wear, Pin & Use (${draft.resolvedProductKind.shortLabel})",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = "$humanReady/${draft.scenes.size} AI human demo frames ready",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (humanReady > 0) EmeraldSuccess else AmberGold
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Creates photorealistic frames of a human wearing your dress/jacket, holding & pinning details, wearing shoes on feet, or using your gadget. (Requires Firebase Blaze billing; or upload a real person photo in Studio.)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (aiImageState is AiImageGenState.Error) {
+                            Surface(
+                                color = AmberGold.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    modifier = Modifier.padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = aiImageState.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AmberGold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = onDismissAiImageError) {
+                                        Text("OK", color = AmberGold)
+                                    }
+                                }
+                            }
+                        }
+                        Button(
+                            enabled = !aiGenBusy,
+                            onClick = onGenerateAllHaulVisuals,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AmberGold,
+                                contentColor = StudioObsidian
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("generate_ai_haul_frames_button")
+                        ) {
+                            if (aiGenBusy) {
+                                CircularProgressIndicator(
+                                    color = StudioObsidian,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Creating Human Demo…", fontWeight = FontWeight.Bold)
+                            } else {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (humanReady == draft.scenes.size && draft.scenes.isNotEmpty()) {
+                                        "AI Human Demo Frames Ready"
+                                    } else {
+                                        "Generate AI Human Demo Frames"
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // AI Advisor Voiceover Card (1 batched call + automatic free device voice fallback!)
             item {
                 val voiceBusy = voiceoverState is VoiceoverGenState.Generating
                 val voiceReadyCount = draft.voiceReadyCount
@@ -702,6 +798,30 @@ fun StoryboardEditorScreen(
                                 }
                             }
 
+                            if (voiceoverState is VoiceoverGenState.Notice) {
+                                Surface(
+                                    color = AmberGold.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        modifier = Modifier.padding(10.dp)
+                                    ) {
+                                        Text(
+                                            text = voiceoverState.message,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = AmberGold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = onDismissVoiceoverError) {
+                                            Text("OK", color = AmberGold)
+                                        }
+                                    }
+                                }
+                            }
+
                             if (voiceoverState is VoiceoverGenState.Error) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
@@ -743,96 +863,20 @@ fun StoryboardEditorScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(Modifier.width(8.dp))
-                                    Text("Generating Advisor Voice…")
+                                    Text("Generating Advisor Voice…", maxLines = 1)
                                 } else {
                                     Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        if (voiceReadyCount == draft.scenes.size && draft.scenes.isNotEmpty()) {
+                                        text = if (voiceReadyCount == draft.scenes.size && draft.scenes.isNotEmpty()) {
                                             "All Advisor Voices Ready"
                                         } else {
-                                            "Generate ${draft.activeVoiceLabel} (All Scenes)"
-                                        }
+                                            "Generate Voiceover (All Scenes)"
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Optional AI Haul Try-On & Unboxing Visual Generator Card
-            item {
-                val aiGenBusy = aiImageState is AiImageGenState.Generating
-                Surface(
-                    color = StudioSurface,
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.48f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(14.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AmberGold, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "AI Human Demo Frames (${draft.resolvedProductKind.shortLabel})",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                            )
-                        }
-                        Text(
-                            text = "Optional: generates realistic human wearing/using frames for Dresses, Shoes (on feet), Electronics/Gadgets & Accessories. Requires Firebase Blaze billing; full-screen video & voiceover also work directly with your uploaded photos!",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (aiImageState is AiImageGenState.Error) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.Top,
-                                    modifier = Modifier.padding(10.dp)
-                                ) {
-                                    Text(
-                                        text = aiImageState.message,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(onClick = onDismissAiImageError) {
-                                        Text("OK")
-                                    }
-                                }
-                            }
-                        }
-                        OutlinedButton(
-                            enabled = !aiGenBusy,
-                            onClick = onGenerateAllHaulVisuals,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, AmberGold),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AmberGold),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("generate_ai_haul_frames_button")
-                        ) {
-                            if (aiGenBusy) {
-                                CircularProgressIndicator(
-                                    color = AmberGold,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Generating AI Frames…")
-                            } else {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Generate AI Human Demo Frames")
                             }
                         }
                     }

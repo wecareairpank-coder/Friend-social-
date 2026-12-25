@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AiTryOnImageService
+import com.example.ai.DeviceTtsFallback
 import com.example.ai.StoryboardAiService
 import com.example.ai.VoiceoverAiService
 import com.example.data.MotionType
@@ -63,6 +64,7 @@ sealed interface AiImageGenState {
 sealed interface VoiceoverGenState {
     data object Idle : VoiceoverGenState
     data class Generating(val currentIndex: Int, val totalCount: Int, val label: String) : VoiceoverGenState
+    data class Notice(val message: String) : VoiceoverGenState
     data class Error(val message: String) : VoiceoverGenState
 }
 
@@ -120,6 +122,8 @@ data class StudioDraft(
         get() = if (activeVoiceIsMale) "Male Advisor Voice" else "Female Advisor Voice"
     val voiceReadyCount: Int
         get() = scenes.count { !it.voiceAudioPath.isNullOrBlank() && File(it.voiceAudioPath).exists() }
+    val aiFrameCount: Int
+        get() = scenes.count { !it.generatedImagePath.isNullOrBlank() && File(it.generatedImagePath).exists() }
 }
 
 class AdClipViewModel(application: Application) : AndroidViewModel(application) {
@@ -127,6 +131,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
     private val aiService = StoryboardAiService()
     private val tryOnImageService = AiTryOnImageService()
     private val voiceoverService = VoiceoverAiService()
+    private val deviceTtsFallback = DeviceTtsFallback(application)
     private val renderer = ProductVideoRenderer(application, repository)
 
     private val _activeTab = MutableStateFlow(StudioTab.CREATE)
@@ -305,7 +310,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun dismissVoiceoverError() {
-        if (_voiceoverState.value is VoiceoverGenState.Error) {
+        if (_voiceoverState.value is VoiceoverGenState.Error || _voiceoverState.value is VoiceoverGenState.Notice) {
             _voiceoverState.value = VoiceoverGenState.Idle
         }
     }
@@ -696,12 +701,30 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                 label = "${current.activeVoiceLabel} • ${scene.visualRole.label}"
             )
             try {
-                val pcm = voiceoverService.synthesizeSceneVoice(
-                    spokenText = spokenText,
-                    resolvedAudience = current.resolvedAudience,
-                    voicePersona = current.voicePersona,
-                    language = current.language
-                )
+                var usedFallback = false
+                val pcm = try {
+                    voiceoverService.synthesizeSceneVoice(
+                        spokenText = spokenText,
+                        resolvedAudience = current.resolvedAudience,
+                        voicePersona = current.voicePersona,
+                        language = current.language
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (voiceoverService.isQuotaOrRateLimitError(e)) {
+                        Log.w(TAG, "Gemini TTS quota hit; switching to on-device TTS fallback", e)
+                        usedFallback = true
+                        deviceTtsFallback.synthesizeSceneVoice(
+                            spokenText = spokenText,
+                            resolvedAudience = current.resolvedAudience,
+                            voicePersona = current.voicePersona,
+                            language = current.language
+                        )
+                    } else {
+                        throw e
+                    }
+                }
                 val wavPath = repository.saveSceneVoicePcm(scene.id, pcm, BackgroundMusicSynth.SAMPLE_RATE)
                 _draft.update { draftNow ->
                     draftNow.copy(
@@ -710,8 +733,15 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                         }
                     )
                 }
-                _voiceoverState.value = VoiceoverGenState.Idle
-                _messages.tryEmit("${current.activeVoiceLabel} ready for this scene!")
+                if (usedFallback) {
+                    _voiceoverState.value = VoiceoverGenState.Notice(
+                        "Daily cloud AI voice limit reached (10/day) — used free device voice so this scene still speaks."
+                    )
+                    _messages.tryEmit("Voice ready (free device voice)!")
+                } else {
+                    _voiceoverState.value = VoiceoverGenState.Idle
+                    _messages.tryEmit("${current.activeVoiceLabel} ready for this scene!")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -742,31 +772,77 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             try {
-                missing.forEachIndexed { idx, scene ->
-                    val spokenText = scene.spokenScript.ifBlank { scene.narration }.ifBlank { scene.headline }
-                    _voiceoverState.value = VoiceoverGenState.Generating(
-                        currentIndex = idx + 1,
-                        totalCount = missing.size,
-                        label = "${current.activeVoiceLabel} • Scene ${idx + 1}/${missing.size}"
-                    )
-                    val pcm = voiceoverService.synthesizeSceneVoice(
-                        spokenText = spokenText,
+                val lines = missing.map { s ->
+                    s.spokenScript.ifBlank { s.narration }.ifBlank { s.headline }
+                }
+                _voiceoverState.value = VoiceoverGenState.Generating(
+                    currentIndex = 1,
+                    totalCount = missing.size,
+                    label = "Synthesizing ${current.activeVoiceLabel} (1 batched request)…"
+                )
+
+                var usedFallback = false
+                val segments = try {
+                    voiceoverService.synthesizeAllScenesBatch(
+                        sceneLines = lines,
                         resolvedAudience = current.resolvedAudience,
                         voicePersona = current.voicePersona,
                         language = current.language
                     )
-                    val wavPath = repository.saveSceneVoicePcm(scene.id, pcm, BackgroundMusicSynth.SAMPLE_RATE)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (voiceoverService.isQuotaOrRateLimitError(e)) {
+                        Log.w(TAG, "Gemini TTS daily quota reached; synthesizing ${missing.size} scenes with free on-device voice", e)
+                        usedFallback = true
+                        missing.mapIndexed { idx, scene ->
+                            _voiceoverState.value = VoiceoverGenState.Generating(
+                                currentIndex = idx + 1,
+                                totalCount = missing.size,
+                                label = "Free device voice • Scene ${idx + 1}/${missing.size}"
+                            )
+                            deviceTtsFallback.synthesizeSceneVoice(
+                                spokenText = lines[idx],
+                                resolvedAudience = current.resolvedAudience,
+                                voicePersona = current.voicePersona,
+                                language = current.language
+                            )
+                        }
+                    } else {
+                        throw e
+                    }
+                }
+
+                val pathUpdates = mutableMapOf<String, String>()
+                missing.forEachIndexed { idx, scene ->
+                    val pcm = segments.getOrNull(idx) ?: ShortArray(0)
+                    if (pcm.isNotEmpty()) {
+                        val wavPath = repository.saveSceneVoicePcm(scene.id, pcm, BackgroundMusicSynth.SAMPLE_RATE)
+                        pathUpdates[scene.id] = wavPath
+                    }
+                }
+                if (pathUpdates.isNotEmpty()) {
                     _draft.update { draftNow ->
                         draftNow.copy(
                             scenes = draftNow.scenes.map { s ->
-                                if (s.id == scene.id) s.copy(voiceAudioPath = wavPath) else s
+                                pathUpdates[s.id]?.let { s.copy(voiceAudioPath = it) } ?: s
                             }
                         )
                     }
                 }
-                _voiceoverState.value = VoiceoverGenState.Idle
+
+                if (usedFallback) {
+                    _voiceoverState.value = VoiceoverGenState.Notice(
+                        "Daily cloud AI voice limit reached (10/day) — switched to free device voice so every scene speaks inside your MP4!"
+                    )
+                } else {
+                    _voiceoverState.value = VoiceoverGenState.Idle
+                }
+
                 if (renderAfter) {
                     renderCurrentVideo()
+                } else if (usedFallback) {
+                    _messages.tryEmit("All scenes ready with free device voice! Tap Render MP4.")
                 } else {
                     _messages.tryEmit("${current.activeVoiceLabel} ready for all scenes! Tap Render MP4.")
                 }
@@ -780,23 +856,31 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun formatVoiceoverError(e: Exception): String {
-        val raw = e.localizedMessage ?: e.message ?: "Failed to generate AI voiceover."
+        val raw = e.localizedMessage ?: e.message ?: "Failed to generate voiceover."
         val lower = raw.lowercase()
         return when {
             "app check" in lower ->
-                "$raw\n\nRegister your debug token in Firebase Console → App Check to use AI voiceover on this phone."
+                "App Check token rejected. Register this phone's debug token in Firebase Console → App Check."
+            "quota" in lower || "429" in lower || "resource_exhausted" in lower ->
+                "Daily AI voice limit reached (10/day on Free Tier). Wait for reset or check that your phone's Text-to-Speech language pack is installed."
+            "timeout" in lower ->
+                "Voice generation timed out. Check your internet connection and tap retry."
+            raw.length > 180 ->
+                raw.substringBefore("For more information").substringBefore("https://").trim().take(160)
             else -> raw
         }
     }
 
     private fun formatImageGenError(e: Exception): String {
-        val raw = e.localizedMessage ?: e.message ?: "Failed to generate AI image."
+        val raw = e.localizedMessage ?: e.message ?: "Failed to generate AI human demo photo."
         val lower = raw.lowercase()
         return when {
-            "billing" in lower || "blaze" in lower || "tier" in lower || "not enabled" in lower || "quota" in lower ->
-                "$raw\n\nTip: AI Try-On & Unboxing image generation uses Gemini Nano Banana 2.1, which requires Firebase Blaze billing. You can still render the full Haul Review video right now using your uploaded photos!"
+            "billing" in lower || "blaze" in lower || "tier" in lower || "not enabled" in lower || "quota" in lower || "429" in lower ->
+                "AI human try-on photos (wearing / pinning / using) require Firebase Blaze billing on this project. You can also upload a photo of a person wearing or holding the item directly — and AdClip Studio will animate & explain it full-screen!"
             "app check" in lower ->
-                "$raw\n\nRegister your debug token in Firebase Console → App Check to use AI generation on this phone."
+                "App Check token rejected. Register this phone's debug token in Firebase Console → App Check."
+            raw.length > 180 ->
+                raw.substringBefore("For more information").substringBefore("https://").trim().take(160)
             else -> raw
         }
     }
