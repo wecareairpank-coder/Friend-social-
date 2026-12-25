@@ -1438,12 +1438,14 @@ class ProductVideoRenderer(
     ) {
         val pop = easeOutBack(((sceneProgress - 0.06f) * 3.8f).coerceIn(0f, 1f))
         if (pop <= 0.01f) return
+        val safeAlpha = alpha.coerceIn(0f, 1f)
+        val popAlpha = (safeAlpha * pop).coerceIn(0f, 1f)
 
         val pinX = cardRect.left + cardRect.width() * 0.40f
         val pinY = cardRect.top + cardRect.height() * 0.46f
         val pulse = (timeSec * 1.4f) % 1f
         val ringR = minDim * (0.025f + 0.055f * pulse)
-        val ringAlpha = ((1f - pulse) * alpha * 185f).toInt().coerceIn(0, 200)
+        val ringAlpha = ((1f - pulse) * safeAlpha * 185f).toInt().coerceIn(0, 200)
 
         // Pulsing radar ring
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1461,46 +1463,52 @@ class ProductVideoRenderer(
             this.style = Paint.Style.STROKE
             strokeWidth = maxOf(3f, minDim * 0.0055f)
             strokeCap = Paint.Cap.ROUND
-            color = ColorUtils.setAlphaComponent(Color.WHITE, (alpha * pop * 245f).toInt())
+            color = ColorUtils.setAlphaComponent(Color.WHITE, (popAlpha * 245f).toInt().coerceIn(0, 255))
         }
         canvas.drawLine(pinX, pinY, elbowX, elbowY, linePaint)
         canvas.drawLine(elbowX, elbowY, lineEndX, elbowY, linePaint)
 
         // Crisp glowing pin anchor dot
         val dotOuter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = ColorUtils.setAlphaComponent(style.accentHex.toInt(), (alpha * pop * 255f).toInt())
+            color = ColorUtils.setAlphaComponent(style.accentHex.toInt(), (popAlpha * 255f).toInt().coerceIn(0, 255))
         }
         val dotInner = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = ColorUtils.setAlphaComponent(Color.WHITE, (alpha * pop * 255f).toInt())
+            color = ColorUtils.setAlphaComponent(Color.WHITE, (popAlpha * 255f).toInt().coerceIn(0, 255))
         }
         canvas.drawCircle(pinX, pinY, minDim * 0.021f * pop, dotOuter)
         canvas.drawCircle(pinX, pinY, minDim * 0.010f * pop, dotInner)
 
-        // Floating pin label pill
+        // Floating pin label pill (auto-shrinks slightly for long Hindi/Bengali labels)
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = displayTypeface
             textSize = minDim * 0.036f
-            color = ColorUtils.setAlphaComponent(Color.WHITE, (alpha * pop * 255f).toInt())
+            color = ColorUtils.setAlphaComponent(Color.WHITE, (popAlpha * 255f).toInt().coerceIn(0, 255))
         }
-        val tw = textPaint.measureText(label)
-        val padH = minDim * 0.032f
+        val padH = minDim * 0.030f
         val padV = minDim * 0.018f
-        val pillW = min(cardRect.right - lineEndX - minDim * 0.02f, tw + padH * 2f).coerceAtLeast(minDim * 0.16f)
+        val maxPillW = (cardRect.right - lineEndX - minDim * 0.02f).coerceAtLeast(minDim * 0.24f)
+        var tw = textPaint.measureText(label)
+        val maxTextW = (maxPillW - padH * 1.6f).coerceAtLeast(minDim * 0.14f)
+        if (tw > maxTextW && tw > 0f) {
+            textPaint.textSize = (textPaint.textSize * (maxTextW / tw)).coerceAtLeast(minDim * 0.022f)
+            tw = textPaint.measureText(label)
+        }
+        val pillW = min(maxPillW, tw + padH * 2f).coerceAtLeast(minDim * 0.16f)
         val pillH = textPaint.textSize + padV * 2f
         val pillLeft = lineEndX.coerceAtMost(cardRect.right - pillW - minDim * 0.02f)
         val pillRect = RectF(pillLeft, elbowY - pillH * 0.5f, pillLeft + pillW, elbowY + pillH * 0.5f)
         val pillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 pillRect.left, pillRect.top, pillRect.right, pillRect.bottom,
-                ColorUtils.setAlphaComponent(style.accentHex.toInt(), (alpha * pop * 245f).toInt()),
-                ColorUtils.setAlphaComponent(style.secondaryHex.toInt(), (alpha * pop * 245f).toInt()),
+                ColorUtils.setAlphaComponent(style.accentHex.toInt(), (popAlpha * 245f).toInt().coerceIn(0, 255)),
+                ColorUtils.setAlphaComponent(style.secondaryHex.toInt(), (popAlpha * 245f).toInt().coerceIn(0, 255)),
                 Shader.TileMode.CLAMP
             )
         }
         val pillStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.style = Paint.Style.STROKE
             strokeWidth = 3f
-            color = ColorUtils.setAlphaComponent(Color.WHITE, (alpha * pop * 235f).toInt())
+            color = ColorUtils.setAlphaComponent(Color.WHITE, (popAlpha * 235f).toInt().coerceIn(0, 255))
         }
         canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBg)
         canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillStroke)
@@ -1517,10 +1525,11 @@ class ProductVideoRenderer(
         alpha: Float,
         minDim: Float
     ) {
+        val safeAlpha = alpha.coerceIn(0f, 1f)
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = bodyTypeface
             textSize = minDim * 0.027f
-            color = ColorUtils.setAlphaComponent(Color.WHITE, (alpha * 245f).toInt())
+            color = ColorUtils.setAlphaComponent(Color.WHITE, (safeAlpha * 245f).toInt().coerceIn(0, 255))
         }
         val tw = textPaint.measureText(label)
         val eqWidth = minDim * 0.044f
@@ -1532,13 +1541,13 @@ class ProductVideoRenderer(
         val rect = RectF(right - pillW, top, right, top + pillH)
 
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = ColorUtils.setAlphaComponent(Color.BLACK, (alpha * 145f).toInt())
+            color = ColorUtils.setAlphaComponent(Color.BLACK, (safeAlpha * 145f).toInt().coerceIn(0, 255))
         }
         canvas.drawRoundRect(rect, pillH * 0.5f, pillH * 0.5f, bgPaint)
 
         // 3 lively bouncing equalizer bars
         val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = ColorUtils.setAlphaComponent(style.secondaryHex.toInt(), (alpha * 255f).toInt())
+            color = ColorUtils.setAlphaComponent(style.secondaryHex.toInt(), (safeAlpha * 255f).toInt().coerceIn(0, 255))
         }
         val barW = maxOf(3f, minDim * 0.006f)
         val eqStartX = rect.left + padH
