@@ -72,8 +72,10 @@ import com.example.R
 import com.example.appcheck.getActiveDebugToken
 import com.example.data.MusicMood
 import com.example.data.ScriptLanguage
+import com.example.data.TargetAudience
 import com.example.data.VideoAspectRatio
 import com.example.data.VideoStyle
+import com.example.data.VideoTemplate
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CoralFlame
 import com.example.ui.theme.RosePulse
@@ -91,6 +93,8 @@ fun CreateStudioScreen(
     aiState: AiDirectorState,
     onAddPhotos: (List<android.net.Uri>) -> Unit,
     onRemovePhoto: (Int) -> Unit,
+    onAudienceChange: (TargetAudience) -> Unit,
+    onTemplateChange: (VideoTemplate) -> Unit,
     onProductNameChange: (String) -> Unit,
     onPromptChange: (String) -> Unit,
     onPriceOfferChange: (String) -> Unit,
@@ -182,12 +186,12 @@ fun CreateStudioScreen(
                         }
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "Photo → 20–30s Promo Video",
+                            text = "Dress & Product Review Reels",
                             style = MaterialTheme.typography.headlineMedium,
                             color = Color.White
                         )
                         Text(
-                            text = "Upload your product photo, write what to say, and get a ready-to-post MP4.",
+                            text = "Haul reviews for Women, Men & Products — unbox, showcase, try-on & CTA MP4.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color.White.copy(alpha = 0.82f)
                         )
@@ -195,12 +199,95 @@ fun CreateStudioScreen(
                 }
             }
 
-            // 1. Product Photos Card
+            // 1. Video Format & Category (Haul Review vs Promo Ad + Women / Men / Product)
             item {
                 StudioSectionCard(
                     stepLabel = "1",
-                    title = "Product Photos (${draft.photoPaths.size}/3)",
-                    subtitle = "Add 1 to 3 clear photos of your product"
+                    title = "Video Type & Category",
+                    subtitle = "Choose boutique haul review or commercial promo"
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        VideoTemplate.entries.forEach { template ->
+                            val selected = draft.template == template
+                            Surface(
+                                color = if (selected) CoralFlame.copy(alpha = 0.20f) else StudioSurfaceElevated,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    if (selected) 1.5.dp else 1.dp,
+                                    if (selected) CoralFlame else StudioOutline
+                                ),
+                                onClick = { onTemplateChange(template) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(64.dp)
+                                    .testTag("template_${template.name.lowercase()}")
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 8.dp)
+                                ) {
+                                    Text(
+                                        text = template.label,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (selected) CoralFlame else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = template.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "For Which Category?",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        TargetAudience.entries.forEach { audience ->
+                            val selected = draft.audience == audience
+                            Surface(
+                                color = if (selected) AmberGold.copy(alpha = 0.20f) else StudioSurfaceElevated,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    if (selected) 1.5.dp else 1.dp,
+                                    if (selected) AmberGold else StudioOutline
+                                ),
+                                onClick = { onAudienceChange(audience) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("audience_${audience.name.lowercase()}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                                    Text(
+                                        text = audience.shortLabel,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (selected) AmberGold else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Product Photos Card
+            item {
+                StudioSectionCard(
+                    stepLabel = "2",
+                    title = "Dress / Product Photos (${draft.photoPaths.size}/3)",
+                    subtitle = "Add top, bottom, full outfit, or product angles"
                 ) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -288,11 +375,11 @@ fun CreateStudioScreen(
                 }
             }
 
-            // 2. Script / Description Input Card
+            // 3. Script / Description Input Card
             item {
                 StudioSectionCard(
-                    stepLabel = "2",
-                    title = "What should the video say?",
+                    stepLabel = "3",
+                    title = "What should the review say?",
                     subtitle = "Write in Bangla, Banglish, English, or Hindi"
                 ) {
                     val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -304,8 +391,16 @@ fun CreateStudioScreen(
                     OutlinedTextField(
                         value = draft.productName,
                         onValueChange = onProductNameChange,
-                        label = { Text("Product Name (optional)") },
-                        placeholder = { Text("e.g. Premium Leather Watch") },
+                        label = { Text("Dress / Product Name (optional)") },
+                        placeholder = {
+                            Text(
+                                when (draft.audience) {
+                                    TargetAudience.WOMEN -> "e.g. Floral Top & Palazzo Set"
+                                    TargetAudience.MEN -> "e.g. Premium Cotton Panjabi / Shirt"
+                                    TargetAudience.UNISEX_PRODUCT -> "e.g. Wireless Earbuds Combo"
+                                }
+                            )
+                        },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         colors = fieldColors,
@@ -319,8 +414,16 @@ fun CreateStudioScreen(
                     OutlinedTextField(
                         value = draft.userPrompt,
                         onValueChange = onPromptChange,
-                        label = { Text("Write details, features & story *") },
-                        placeholder = { Text("e.g. Waterproof, 1 year warranty, stylish gift box, today only 30% discount, cash on delivery available…") },
+                        label = { Text("Write details, fabric, fit & offer *") },
+                        placeholder = {
+                            Text(
+                                when (draft.audience) {
+                                    TargetAudience.WOMEN -> "e.g. Soft georgette top with flared white palazzo, comfortable party wear, under 700, cash on delivery…"
+                                    TargetAudience.MEN -> "e.g. Slim fit breathable linen shirt, wrinkle-free fabric, everyday & office look, size M-XXL…"
+                                    TargetAudience.UNISEX_PRODUCT -> "e.g. Lightweight combo pack, waterproof, 1 year warranty, today only 30% discount…"
+                                }
+                            )
+                        },
                         minLines = 3,
                         maxLines = 6,
                         shape = RoundedCornerShape(14.dp),
@@ -386,10 +489,10 @@ fun CreateStudioScreen(
                 }
             }
 
-            // 3. Duration, Format, Style & Music
+            // 4. Duration, Format, Style & Music
             item {
                 StudioSectionCard(
-                    stepLabel = "3",
+                    stepLabel = "4",
                     title = "Video Length, Style & Music",
                     subtitle = "Choose duration from 20 to 30 seconds"
                 ) {

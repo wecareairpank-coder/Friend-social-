@@ -4,6 +4,39 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+enum class TargetAudience(val label: String, val shortLabel: String, val promptLabel: String) {
+    WOMEN("Women's Fashion", "Women", "Women's dress / fashion / lifestyle product"),
+    MEN("Men's Fashion", "Men", "Men's dress / shirt / panjabi / lifestyle product"),
+    UNISEX_PRODUCT("General Product", "Product", "Unisex product / gadget / accessory / combo")
+}
+
+enum class VideoTemplate(val label: String, val subtitle: String, val defaultCta: String) {
+    HAUL_REVIEW(
+        label = "Haul Review",
+        subtitle = "Unbox → Show → Try-On → Link CTA",
+        defaultCta = "Follow & Comment 'Link'"
+    ),
+    STUDIO_PROMO(
+        label = "Promo Ad",
+        subtitle = "Sleek commercial spotlight video",
+        defaultCta = "Order Now"
+    )
+}
+
+enum class SceneVisualRole(val apiKey: String, val label: String) {
+    UNBOXING("unboxing", "Unboxing"),
+    PIECE_SHOWCASE("piece_showcase", "Showcase"),
+    TRY_ON("try_on", "Try-On"),
+    CLOSE_UP("close_up", "Detail"),
+    CTA_OUTRO("cta_outro", "Outro CTA"),
+    STANDARD("standard", "Scene");
+
+    companion object {
+        fun fromKey(key: String?): SceneVisualRole =
+            entries.firstOrNull { it.apiKey.equals(key?.trim(), ignoreCase = true) } ?: STANDARD
+    }
+}
+
 enum class VideoAspectRatio(
     val label: String,
     val subtitle: String,
@@ -25,8 +58,29 @@ enum class VideoStyle(
     val secondaryHex: Long,
     val cardHex: Long,
     val textHex: Long,
-    val isLight: Boolean = false
+    val isLight: Boolean = false,
+    val usesBoutiqueBackdrop: Boolean = false
 ) {
+    BOUTIQUE_HAUL(
+        label = "Boutique Haul",
+        bgTopHex = 0xFFFFF3E4,
+        bgBottomHex = 0xFFF2CFAF,
+        accentHex = 0xFFE11D74,
+        secondaryHex = 0xFFF59E0B,
+        cardHex = 0xFFFFFFFF,
+        textHex = 0xFF2B1B17,
+        isLight = true,
+        usesBoutiqueBackdrop = true
+    ),
+    MENS_EDITORIAL(
+        label = "Men's Editorial",
+        bgTopHex = 0xFF1E242E,
+        bgBottomHex = 0xFF0E1218,
+        accentHex = 0xFFD99A4E,
+        secondaryHex = 0xFF60A5FA,
+        cardHex = 0xFF252C38,
+        textHex = 0xFFF8FAFC
+    ),
     LUXURY_DARK(
         label = "Luxury Dark",
         bgTopHex = 0xFF10131C,
@@ -76,10 +130,10 @@ enum class VideoStyle(
 }
 
 enum class MusicMood(val label: String, val bpm: Int) {
+    MODERN_POP("Trendy Haul", 122),
     UPBEAT("Upbeat Beat", 118),
     LUXURY("Luxury Chill", 88),
     CINEMATIC("Cinematic", 96),
-    MODERN_POP("Modern Pop", 124),
     SILENT("No Music", 0)
 }
 
@@ -125,7 +179,9 @@ data class VideoScene(
     val narration: String = "",
     val motion: MotionType = MotionType.ZOOM_IN,
     val transition: TransitionType = TransitionType.FADE,
-    val photoIndex: Int = 0
+    val photoIndex: Int = 0,
+    val visualRole: SceneVisualRole = SceneVisualRole.STANDARD,
+    val generatedImagePath: String? = null
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -137,6 +193,8 @@ data class VideoScene(
         put("motion", motion.apiKey)
         put("transition", transition.apiKey)
         put("photoIndex", photoIndex)
+        put("visualRole", visualRole.apiKey)
+        put("generatedImagePath", generatedImagePath ?: "")
     }
 
     companion object {
@@ -149,7 +207,9 @@ data class VideoScene(
             narration = obj.optString("narration"),
             motion = MotionType.fromKey(obj.optString("motion")),
             transition = TransitionType.fromKey(obj.optString("transition")),
-            photoIndex = obj.optInt("photoIndex", 0).coerceAtLeast(0)
+            photoIndex = obj.optInt("photoIndex", 0).coerceAtLeast(0),
+            visualRole = SceneVisualRole.fromKey(obj.optString("visualRole")),
+            generatedImagePath = obj.optString("generatedImagePath").takeIf { it.isNotBlank() }
         )
     }
 }
@@ -167,6 +227,8 @@ data class VideoProject(
     val musicMood: MusicMood,
     val musicVolume: Float = 0.72f,
     val language: ScriptLanguage = ScriptLanguage.AUTO,
+    val audience: TargetAudience = TargetAudience.WOMEN,
+    val template: VideoTemplate = VideoTemplate.HAUL_REVIEW,
     val photoPaths: List<String> = emptyList(),
     val scenes: List<VideoScene> = emptyList(),
     val videoPath: String? = null,
@@ -188,6 +250,8 @@ data class VideoProject(
         put("musicMood", musicMood.name)
         put("musicVolume", musicVolume.toDouble())
         put("language", language.name)
+        put("audience", audience.name)
+        put("template", template.name)
         put("photoPaths", JSONArray().apply { photoPaths.forEach { put(it) } })
         put("scenes", JSONArray().apply { scenes.forEach { put(it.toJson()) } })
         put("videoPath", videoPath ?: "")
@@ -224,12 +288,16 @@ data class VideoProject(
                 aspectRatio = VideoAspectRatio.entries.firstOrNull { it.name == obj.optString("aspectRatio") }
                     ?: VideoAspectRatio.REELS_9_16,
                 style = VideoStyle.entries.firstOrNull { it.name == obj.optString("style") }
-                    ?: VideoStyle.LUXURY_DARK,
+                    ?: VideoStyle.BOUTIQUE_HAUL,
                 musicMood = MusicMood.entries.firstOrNull { it.name == obj.optString("musicMood") }
-                    ?: MusicMood.UPBEAT,
+                    ?: MusicMood.MODERN_POP,
                 musicVolume = obj.optDouble("musicVolume", 0.72).toFloat().coerceIn(0f, 1f),
                 language = ScriptLanguage.entries.firstOrNull { it.name == obj.optString("language") }
                     ?: ScriptLanguage.AUTO,
+                audience = TargetAudience.entries.firstOrNull { it.name == obj.optString("audience") }
+                    ?: TargetAudience.WOMEN,
+                template = VideoTemplate.entries.firstOrNull { it.name == obj.optString("template") }
+                    ?: VideoTemplate.HAUL_REVIEW,
                 photoPaths = photos,
                 scenes = sceneList,
                 videoPath = obj.optString("videoPath").takeIf { it.isNotBlank() },

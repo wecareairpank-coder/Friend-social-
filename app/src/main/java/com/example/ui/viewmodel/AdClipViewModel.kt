@@ -5,16 +5,20 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AiTryOnImageService
 import com.example.ai.StoryboardAiService
 import com.example.data.MotionType
 import com.example.data.MusicMood
 import com.example.data.ProjectRepository
+import com.example.data.SceneVisualRole
 import com.example.data.ScriptLanguage
+import com.example.data.TargetAudience
 import com.example.data.TransitionType
 import com.example.data.VideoAspectRatio
 import com.example.data.VideoProject
 import com.example.data.VideoScene
 import com.example.data.VideoStyle
+import com.example.data.VideoTemplate
 import com.example.video.MediaExportHelper
 import com.example.video.ProductVideoRenderer
 import com.example.video.RenderProgressUpdate
@@ -29,6 +33,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
 
 private const val TAG = "AdClipViewModel"
@@ -45,6 +50,12 @@ sealed interface AiDirectorState {
     data class Error(val message: String) : AiDirectorState
 }
 
+sealed interface AiImageGenState {
+    data object Idle : AiImageGenState
+    data class Generating(val currentIndex: Int, val totalCount: Int, val label: String) : AiImageGenState
+    data class Error(val message: String) : AiImageGenState
+}
+
 sealed interface RenderState {
     data object Idle : RenderState
     data class Rendering(val update: RenderProgressUpdate) : RenderState
@@ -58,13 +69,16 @@ data class StudioDraft(
     val productName: String = "",
     val userPrompt: String = "",
     val priceOffer: String = "",
-    val ctaText: String = "Order Now",
+    val ctaText: String = VideoTemplate.HAUL_REVIEW.defaultCta,
+    val hasCustomCta: Boolean = false,
     val targetDurationSec: Int = 25,
     val aspectRatio: VideoAspectRatio = VideoAspectRatio.REELS_9_16,
-    val style: VideoStyle = VideoStyle.LUXURY_DARK,
-    val musicMood: MusicMood = MusicMood.UPBEAT,
+    val style: VideoStyle = VideoStyle.BOUTIQUE_HAUL,
+    val musicMood: MusicMood = MusicMood.MODERN_POP,
     val musicVolume: Float = 0.72f,
     val language: ScriptLanguage = ScriptLanguage.AUTO,
+    val audience: TargetAudience = TargetAudience.WOMEN,
+    val template: VideoTemplate = VideoTemplate.HAUL_REVIEW,
     val photoPaths: List<String> = emptyList(),
     val scenes: List<VideoScene> = emptyList(),
     val existingVideoPath: String? = null,
@@ -78,6 +92,7 @@ data class StudioDraft(
 class AdClipViewModel(application: Application) : AndroidViewModel(application) {
     val repository = ProjectRepository(application)
     private val aiService = StoryboardAiService()
+    private val tryOnImageService = AiTryOnImageService()
     private val renderer = ProductVideoRenderer(application, repository)
 
     private val _activeTab = MutableStateFlow(StudioTab.CREATE)
@@ -88,6 +103,9 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _aiState = MutableStateFlow<AiDirectorState>(AiDirectorState.Idle)
     val aiState: StateFlow<AiDirectorState> = _aiState.asStateFlow()
+
+    private val _aiImageState = MutableStateFlow<AiImageGenState>(AiImageGenState.Idle)
+    val aiImageState: StateFlow<AiImageGenState> = _aiImageState.asStateFlow()
 
     private val _renderState = MutableStateFlow<RenderState>(RenderState.Idle)
     val renderState: StateFlow<RenderState> = _renderState.asStateFlow()
@@ -190,7 +208,41 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateCtaText(value: String) {
-        _draft.update { it.copy(ctaText = value) }
+        _draft.update { it.copy(ctaText = value, hasCustomCta = value.isNotBlank()) }
+    }
+
+    fun updateAudience(audience: TargetAudience) {
+        _draft.update { current ->
+            val suggestedStyle = when {
+                current.template == VideoTemplate.HAUL_REVIEW && audience == TargetAudience.MEN &&
+                    current.style == VideoStyle.BOUTIQUE_HAUL -> VideoStyle.MENS_EDITORIAL
+                current.template == VideoTemplate.HAUL_REVIEW && audience != TargetAudience.MEN &&
+                    current.style == VideoStyle.MENS_EDITORIAL -> VideoStyle.BOUTIQUE_HAUL
+                else -> current.style
+            }
+            current.copy(audience = audience, style = suggestedStyle)
+        }
+    }
+
+    fun updateTemplate(template: VideoTemplate) {
+        _draft.update { current ->
+            val nextCta = if (!current.hasCustomCta) template.defaultCta else current.ctaText
+            val nextStyle = when (template) {
+                VideoTemplate.HAUL_REVIEW ->
+                    if (current.audience == TargetAudience.MEN) VideoStyle.MENS_EDITORIAL else VideoStyle.BOUTIQUE_HAUL
+                VideoTemplate.STUDIO_PROMO ->
+                    if (current.style == VideoStyle.BOUTIQUE_HAUL || current.style == VideoStyle.MENS_EDITORIAL) {
+                        VideoStyle.LUXURY_DARK
+                    } else current.style
+            }
+            current.copy(template = template, ctaText = nextCta, style = nextStyle)
+        }
+    }
+
+    fun dismissAiImageError() {
+        if (_aiImageState.value is AiImageGenState.Error) {
+            _aiImageState.value = AiImageGenState.Idle
+        }
     }
 
     fun updateTargetDuration(seconds: Int) {
@@ -220,6 +272,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
     fun startNewDraft() {
         _draft.value = StudioDraft()
         _aiState.value = AiDirectorState.Idle
+        _aiImageState.value = AiImageGenState.Idle
         _renderState.value = RenderState.Idle
         _activeTab.value = StudioTab.CREATE
     }
@@ -232,12 +285,15 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
             userPrompt = project.userPrompt,
             priceOffer = project.priceOffer,
             ctaText = project.ctaText,
+            hasCustomCta = project.ctaText.isNotBlank() && project.ctaText != project.template.defaultCta,
             targetDurationSec = project.targetDurationSec,
             aspectRatio = project.aspectRatio,
             style = project.style,
             musicMood = project.musicMood,
             musicVolume = project.musicVolume,
             language = project.language,
+            audience = project.audience,
+            template = project.template,
             photoPaths = project.photoPaths,
             scenes = project.scenes,
             existingVideoPath = project.videoPath,
@@ -320,7 +376,9 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                     targetDurationSec = current.targetDurationSec,
                     style = current.style,
                     language = current.language,
-                    productBitmaps = bitmaps
+                    productBitmaps = bitmaps,
+                    audience = current.audience,
+                    template = current.template
                 )
 
                 _draft.update {
@@ -355,6 +413,169 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun generateAiImageForScene(sceneId: String) {
+        val current = _draft.value
+        val scene = current.scenes.firstOrNull { it.id == sceneId } ?: return
+        val refPath = current.photoPaths.getOrNull(
+            scene.photoIndex.coerceIn(0, (current.photoPaths.size - 1).coerceAtLeast(0))
+        )
+        if (refPath == null) {
+            _aiImageState.value = AiImageGenState.Error("Please add a product photo first.")
+            return
+        }
+        viewModelScope.launch {
+            _aiImageState.value = AiImageGenState.Generating(1, 1, scene.visualRole.label)
+            var refBmp: android.graphics.Bitmap? = null
+            var genBmp: android.graphics.Bitmap? = null
+            try {
+                refBmp = repository.loadBitmapForAi(refPath, maxEdge = 1024)
+                    ?: throw IllegalStateException("Could not load reference product photo.")
+                genBmp = tryOnImageService.generateSceneFrame(
+                    referencePhoto = refBmp,
+                    productName = current.productName,
+                    userDetails = listOf(current.userPrompt, scene.headline).filter { it.isNotBlank() }.joinToString(" • "),
+                    audience = current.audience,
+                    role = scene.visualRole,
+                    aspectRatio = current.aspectRatio
+                )
+                val savedPath = repository.saveGeneratedSceneImage(scene.id, genBmp)
+                _draft.update { draftNow ->
+                    draftNow.copy(
+                        scenes = draftNow.scenes.map { s ->
+                            if (s.id == scene.id) s.copy(generatedImagePath = savedPath) else s
+                        }
+                    )
+                }
+                _aiImageState.value = AiImageGenState.Idle
+                _messages.tryEmit("AI ${scene.visualRole.label} frame created!")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "AI image gen failed for scene $sceneId", e)
+                _aiImageState.value = AiImageGenState.Error(formatImageGenError(e))
+            } finally {
+                runCatching { refBmp?.recycle() }
+                runCatching { genBmp?.recycle() }
+            }
+        }
+    }
+
+    fun generateAllHaulVisuals() {
+        val current = _draft.value
+        if (current.photoPaths.isEmpty() || current.scenes.isEmpty()) {
+            _aiImageState.value = AiImageGenState.Error("Add a product photo and generate scenes first.")
+            return
+        }
+        // Choose up to 4 distinct scenes needing AI visuals; reuse TRY_ON frame for CTA_OUTRO automatically
+        val candidates = current.scenes.filter { scene ->
+            val existing = scene.generatedImagePath
+            existing.isNullOrBlank() || !File(existing).exists()
+        }
+        if (candidates.isEmpty()) {
+            _messages.tryEmit("All scenes already have AI frames.")
+            return
+        }
+        val toGenerate = candidates.filterIndexed { _, s ->
+            !(s.visualRole == SceneVisualRole.CTA_OUTRO && current.scenes.any { it.visualRole == SceneVisualRole.TRY_ON && it.id != s.id })
+        }.take(4)
+
+        viewModelScope.launch {
+            var generatedTryOnPath: String? = current.scenes
+                .firstOrNull { it.visualRole == SceneVisualRole.TRY_ON && !it.generatedImagePath.isNullOrBlank() }
+                ?.generatedImagePath
+
+            try {
+                toGenerate.forEachIndexed { idx, scene ->
+                    _aiImageState.value = AiImageGenState.Generating(
+                        currentIndex = idx + 1,
+                        totalCount = toGenerate.size,
+                        label = "${scene.visualRole.label} (${current.audience.shortLabel})"
+                    )
+                    val refPath = current.photoPaths.getOrNull(
+                        scene.photoIndex.coerceIn(0, (current.photoPaths.size - 1).coerceAtLeast(0))
+                    ) ?: return@forEachIndexed
+                    var refBmp: android.graphics.Bitmap? = null
+                    var genBmp: android.graphics.Bitmap? = null
+                    try {
+                        refBmp = repository.loadBitmapForAi(refPath, maxEdge = 1024)
+                            ?: throw IllegalStateException("Could not load reference product photo.")
+                        genBmp = tryOnImageService.generateSceneFrame(
+                            referencePhoto = refBmp,
+                            productName = current.productName,
+                            userDetails = listOf(current.userPrompt, scene.headline).filter { it.isNotBlank() }.joinToString(" • "),
+                            audience = current.audience,
+                            role = scene.visualRole,
+                            aspectRatio = current.aspectRatio
+                        )
+                        val savedPath = repository.saveGeneratedSceneImage(scene.id, genBmp)
+                        if (scene.visualRole == SceneVisualRole.TRY_ON) {
+                            generatedTryOnPath = savedPath
+                        }
+                        _draft.update { draftNow ->
+                            draftNow.copy(
+                                scenes = draftNow.scenes.map { s ->
+                                    if (s.id == scene.id) s.copy(generatedImagePath = savedPath) else s
+                                }
+                            )
+                        }
+                    } finally {
+                        runCatching { refBmp?.recycle() }
+                        runCatching { genBmp?.recycle() }
+                    }
+                }
+
+                // Reuse the freshly generated mirror try-on photo on the CTA Outro scene for smooth reel continuity
+                val tryOnPathFinal = generatedTryOnPath
+                if (!tryOnPathFinal.isNullOrBlank()) {
+                    _draft.update { draftNow ->
+                        draftNow.copy(
+                            scenes = draftNow.scenes.map { s ->
+                                if (s.visualRole == SceneVisualRole.CTA_OUTRO &&
+                                    (s.generatedImagePath.isNullOrBlank() || !File(s.generatedImagePath).exists())
+                                ) {
+                                    s.copy(generatedImagePath = tryOnPathFinal)
+                                } else {
+                                    s
+                                }
+                            }
+                        )
+                    }
+                }
+
+                _aiImageState.value = AiImageGenState.Idle
+                _messages.tryEmit("AI Haul visuals ready! Tap Render MP4 to export.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Batch AI haul frame gen failed", e)
+                _aiImageState.value = AiImageGenState.Error(formatImageGenError(e))
+            }
+        }
+    }
+
+    fun clearGeneratedImageForScene(sceneId: String) {
+        _draft.update { current ->
+            current.copy(
+                scenes = current.scenes.map { s ->
+                    if (s.id == sceneId) s.copy(generatedImagePath = null) else s
+                }
+            )
+        }
+        _messages.tryEmit("Reverted scene to your original photo.")
+    }
+
+    private fun formatImageGenError(e: Exception): String {
+        val raw = e.localizedMessage ?: e.message ?: "Failed to generate AI image."
+        val lower = raw.lowercase()
+        return when {
+            "billing" in lower || "blaze" in lower || "tier" in lower || "not enabled" in lower || "quota" in lower ->
+                "$raw\n\nTip: AI Try-On & Unboxing image generation uses Gemini Nano Banana 2.1, which requires Firebase Blaze billing. You can still render the full Haul Review video right now using your uploaded photos!"
+            "app check" in lower ->
+                "$raw\n\nRegister your debug token in Firebase Console → App Check to use AI generation on this phone."
+            else -> raw
+        }
+    }
+
     fun renderCurrentVideo() {
         val current = _draft.value
         if (current.photoPaths.isEmpty() || current.scenes.isEmpty()) {
@@ -380,6 +601,8 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                     musicMood = current.musicMood,
                     musicVolume = current.musicVolume,
                     language = current.language,
+                    audience = current.audience,
+                    template = current.template,
                     photoPaths = current.photoPaths,
                     scenes = current.scenes,
                     createdAtMs = System.currentTimeMillis()

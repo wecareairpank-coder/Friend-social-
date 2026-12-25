@@ -3,10 +3,13 @@ package com.example.ai
 import android.graphics.Bitmap
 import android.util.Log
 import com.example.data.MotionType
+import com.example.data.SceneVisualRole
 import com.example.data.ScriptLanguage
+import com.example.data.TargetAudience
 import com.example.data.TransitionType
 import com.example.data.VideoScene
 import com.example.data.VideoStyle
+import com.example.data.VideoTemplate
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -70,7 +73,11 @@ class StoryboardAiService {
                             values = listOf("fade", "slide_left", "zoom_pop"),
                             description = "Transition entering this scene"
                         ),
-                        "photoIndex" to Schema.integer(description = "Zero-based index of which uploaded product photo fits this scene best")
+                        "photoIndex" to Schema.integer(description = "Zero-based index of which uploaded product photo fits this scene best"),
+                        "visualRole" to Schema.enumeration(
+                            values = listOf("unboxing", "piece_showcase", "try_on", "close_up", "cta_outro", "standard"),
+                            description = "Visual framing role for this scene in a fashion haul review or promo reel"
+                        )
                     )
                 )
             )
@@ -79,11 +86,12 @@ class StoryboardAiService {
 
     private val systemPrompt = content {
         text(
-            "You are an elite short-form commercial video director creating 20-30 second product promo videos for Reels, TikTok, and YouTube Shorts. " +
-                "Inspect the attached product photo(s) carefully for colors, materials, shape, and selling points. " +
+            "You are an elite short-form fashion & product review reel director creating 20-30 second videos for Reels, TikTok, and YouTube Shorts. " +
+                "Inspect the attached product photo(s) carefully for colors, prints, fabrics, fit, shape, and selling points. " +
                 "Follow every detail written by the user faithfully — do not invent false prices, fake certifications, or claims the user didn't give. " +
-                "Structure the scenes with a strong scroll-stopping hook first, key product benefits in the middle, offer/price highlight if provided, and a clear call-to-action on the final scene. " +
-                "Keep on-screen headlines short, bold, and ultra-readable for mobile video."
+                "When creating a Haul Review video (Women's fashion, Men's fashion, or general product review), pace the scenes like a viral boutique haul reel: " +
+                "unboxing/combo reveal intro header -> piece-by-piece clean showcase -> detail/second-piece angle -> stylish mirror try-on or lifestyle fit -> warm Follow & Comment 'Link' CTA outro. " +
+                "Keep on-screen headlines short, punchy, and ultra-readable for mobile video."
         )
     }
 
@@ -148,7 +156,9 @@ class StoryboardAiService {
         targetDurationSec: Int,
         style: VideoStyle,
         language: ScriptLanguage,
-        productBitmaps: List<Bitmap>
+        productBitmaps: List<Bitmap>,
+        audience: TargetAudience = TargetAudience.WOMEN,
+        template: VideoTemplate = VideoTemplate.HAUL_REVIEW
     ): GeneratedStoryboard {
         val photoCount = productBitmaps.size.coerceAtLeast(1)
         val sceneCount = if (targetDurationSec >= 28) 6 else 5
@@ -158,18 +168,35 @@ class StoryboardAiService {
             }
             text(
                 buildString {
-                    appendLine("Create a $sceneCount-scene promotional video storyboard totaling EXACTLY $targetDurationSec seconds.")
+                    appendLine("Create a $sceneCount-scene ${template.label} video storyboard totaling EXACTLY $targetDurationSec seconds.")
+                    appendLine("Target Category / Audience: ${audience.promptLabel}")
                     appendLine("Number of uploaded product photos available: $photoCount (use photoIndex from 0 to ${photoCount - 1}).")
-                    appendLine("Product Name: ${productName.ifBlank { "Detect from photo" }}")
+                    appendLine("Product / Dress Name: ${productName.ifBlank { "Detect from photo" }}")
                     appendLine("User Instructions / Script Details: ${userPrompt.trim()}")
                     if (priceOffer.isNotBlank()) appendLine("Price / Special Offer: ${priceOffer.trim()}")
                     if (ctaText.isNotBlank()) appendLine("Preferred Call-To-Action: ${ctaText.trim()}")
                     appendLine("Visual Style: ${style.label}")
                     appendLine("Language Rule: ${language.promptDirective}")
                     appendLine("Requirements:")
-                    appendLine("- Scene 1 must be a punchy attention-grabbing hook.")
-                    appendLine("- Middle scenes highlight features/benefits strictly matching the photo and user text.")
-                    appendLine("- Final scene must highlight the offer (if provided) and the CTA.")
+                    if (template == VideoTemplate.HAUL_REVIEW) {
+                        appendLine("- Follow this EXACT viral dress & product haul review sequence:")
+                        appendLine("  • Scene 1 (visualRole=\"unboxing\"): Stylish boutique header title (e.g. 'Top Picks', 'New Find', 'Best Combo', or product name) & combo/package reveal subtitle.")
+                        appendLine("  • Scene 2 (visualRole=\"piece_showcase\"): Hold-up / front hero showcase of the main dress, top, shirt, or product.")
+                        if (sceneCount >= 6) {
+                            appendLine("  • Scene 3 (visualRole=\"piece_showcase\"): Second piece, matching palazzo/bottoms, or alternate angle showcase.")
+                            appendLine("  • Scene 4 (visualRole=\"close_up\"): Fabric, print, stitching, or standout product detail close-up.")
+                            appendLine("  • Scene 5 (visualRole=\"try_on\"): Stylish ${audience.shortLabel.lowercase()} mirror selfie try-on / lifestyle fit showcase.")
+                            appendLine("  • Scene 6 (visualRole=\"cta_outro\"): Punchy review verdict, offer/price highlight if provided, and CTA (e.g. '${ctaText.ifBlank { "Follow & Comment 'Link'" }}').")
+                        } else {
+                            appendLine("  • Scene 3 (visualRole=\"close_up\" or \"piece_showcase\"): Second piece, matching item, or close-up fabric/build detail.")
+                            appendLine("  • Scene 4 (visualRole=\"try_on\"): Stylish ${audience.shortLabel.lowercase()} mirror selfie try-on / lifestyle fit showcase.")
+                            appendLine("  • Scene 5 (visualRole=\"cta_outro\"): Punchy review verdict, offer/price highlight if provided, and CTA (e.g. '${ctaText.ifBlank { "Follow & Comment 'Link'" }}').")
+                        }
+                    } else {
+                        appendLine("- Scene 1 (visualRole=\"standard\"): Punchy attention-grabbing hook.")
+                        appendLine("- Middle scenes (visualRole=\"piece_showcase\" or \"close_up\"): Highlight features/benefits strictly matching the photo and user text.")
+                        appendLine("- Final scene (visualRole=\"cta_outro\"): Highlight the offer (if provided) and the CTA.")
+                    }
                     appendLine("- Vary motion and transition across consecutive scenes so the video feels dynamic.")
                     appendLine("- Total of all durationSec values must equal $targetDurationSec seconds.")
                 }
@@ -193,13 +220,27 @@ class StoryboardAiService {
 
         val root = JSONObject(jsonText)
         val title = root.optString("videoTitle").ifBlank {
-            productName.ifBlank { "Product Promo Video" }
+            productName.ifBlank {
+                if (template == VideoTemplate.HAUL_REVIEW) "${audience.shortLabel} Haul Review" else "Product Promo Video"
+            }
         }
         val scenesArray = root.getJSONArray("scenes")
         val rawScenes = mutableListOf<VideoScene>()
         for (i in 0 until scenesArray.length()) {
             val s = scenesArray.optJSONObject(i) ?: continue
             val rawPhotoIdx = s.optInt("photoIndex", i % photoCount).coerceIn(0, photoCount - 1)
+            val fallbackRole = when {
+                template == VideoTemplate.HAUL_REVIEW && i == 0 -> SceneVisualRole.UNBOXING
+                template == VideoTemplate.HAUL_REVIEW && i == scenesArray.length() - 1 -> SceneVisualRole.CTA_OUTRO
+                template == VideoTemplate.HAUL_REVIEW && i == scenesArray.length() - 2 -> SceneVisualRole.TRY_ON
+                template == VideoTemplate.HAUL_REVIEW && i == 1 -> SceneVisualRole.PIECE_SHOWCASE
+                template == VideoTemplate.HAUL_REVIEW -> SceneVisualRole.CLOSE_UP
+                i == scenesArray.length() - 1 -> SceneVisualRole.CTA_OUTRO
+                else -> SceneVisualRole.STANDARD
+            }
+            val parsedRole = SceneVisualRole.fromKey(s.optString("visualRole")).let {
+                if (it == SceneVisualRole.STANDARD && template == VideoTemplate.HAUL_REVIEW) fallbackRole else it
+            }
             rawScenes.add(
                 VideoScene(
                     durationSec = s.optInt("durationSec", targetDurationSec / sceneCount).coerceIn(3, 8),
@@ -209,7 +250,8 @@ class StoryboardAiService {
                     narration = s.optString("narration").trim(),
                     motion = MotionType.fromKey(s.optString("motion")),
                     transition = TransitionType.fromKey(s.optString("transition")),
-                    photoIndex = rawPhotoIdx
+                    photoIndex = rawPhotoIdx,
+                    visualRole = parsedRole
                 )
             )
         }

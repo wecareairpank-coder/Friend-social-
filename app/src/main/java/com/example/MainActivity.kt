@@ -95,6 +95,7 @@ private fun AdClipStudioApp(
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val aiState by viewModel.aiState.collectAsStateWithLifecycle()
+    val aiImageState by viewModel.aiImageState.collectAsStateWithLifecycle()
     val renderState by viewModel.renderState.collectAsStateWithLifecycle()
     val projects by viewModel.projects.collectAsStateWithLifecycle()
     val playingProject by viewModel.playingProject.collectAsStateWithLifecycle()
@@ -223,6 +224,8 @@ private fun AdClipStudioApp(
                             aiState = aiState,
                             onAddPhotos = viewModel::addProductPhotos,
                             onRemovePhoto = viewModel::removePhotoAt,
+                            onAudienceChange = viewModel::updateAudience,
+                            onTemplateChange = viewModel::updateTemplate,
                             onProductNameChange = viewModel::updateProductName,
                             onPromptChange = viewModel::updateUserPrompt,
                             onPriceOfferChange = viewModel::updatePriceOffer,
@@ -240,6 +243,7 @@ private fun AdClipStudioApp(
                         StudioTab.STORYBOARD -> StoryboardEditorScreen(
                             draft = draft,
                             renderState = renderState,
+                            aiImageState = aiImageState,
                             onUpdateScene = viewModel::updateScene,
                             onAddScene = viewModel::addBlankScene,
                             onRemoveScene = viewModel::removeScene,
@@ -250,7 +254,11 @@ private fun AdClipStudioApp(
                             onDismissRenderState = viewModel::dismissRenderState,
                             onOpenPlayer = viewModel::openPlayer,
                             onGoToCreate = { viewModel.selectTab(StudioTab.CREATE) },
-                            onRegenerateAi = { viewModel.generateAiStoryboard(autoRenderAfter = false) }
+                            onRegenerateAi = { viewModel.generateAiStoryboard(autoRenderAfter = false) },
+                            onGenerateAllHaulVisuals = viewModel::generateAllHaulVisuals,
+                            onGenerateAiImageForScene = viewModel::generateAiImageForScene,
+                            onClearGeneratedImage = viewModel::clearGeneratedImageForScene,
+                            onDismissAiImageError = viewModel::dismissAiImageError
                         )
 
                         StudioTab.LIBRARY -> LibraryScreen(

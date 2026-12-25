@@ -58,15 +58,29 @@ class ProjectRepository(private val context: Context) {
         if (target != null) {
             target.videoPath?.let { runCatching { File(it).delete() } }
             target.thumbnailPath?.let { runCatching { File(it).delete() } }
-            // Delete photo copies not referenced by any other project
-            val stillUsed = current.filter { it.id != projectId }.flatMap { it.photoPaths }.toSet()
+            // Delete photo copies & AI scene images not referenced by any other project
+            val stillUsed = current
+                .filter { it.id != projectId }
+                .flatMap { it.photoPaths + it.scenes.mapNotNull { s -> s.generatedImagePath } }
+                .toSet()
             target.photoPaths.filterNot { it in stillUsed }.forEach {
+                runCatching { File(it).delete() }
+            }
+            target.scenes.mapNotNull { it.generatedImagePath }.filterNot { it in stillUsed }.forEach {
                 runCatching { File(it).delete() }
             }
         }
         val remaining = current.filter { it.id != projectId }
         writeIndex(remaining)
         remaining
+    }
+
+    suspend fun saveGeneratedSceneImage(sceneId: String, bitmap: Bitmap): String = withContext(Dispatchers.IO) {
+        val destFile = File(photosDir, "ai_scene_${sceneId.take(8)}_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(destFile).use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+        }
+        destFile.absolutePath
     }
 
     suspend fun clearAllProjects(): List<VideoProject> = withContext(Dispatchers.IO) {

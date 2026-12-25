@@ -36,15 +36,18 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -80,11 +83,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.MotionType
 import com.example.data.MusicMood
+import com.example.data.SceneVisualRole
+import com.example.data.TargetAudience
 import com.example.data.TransitionType
 import com.example.data.VideoProject
 import com.example.data.VideoScene
+import com.example.data.VideoTemplate
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CoralFlame
 import com.example.ui.theme.EmeraldSuccess
@@ -93,6 +100,7 @@ import com.example.ui.theme.StudioObsidian
 import com.example.ui.theme.StudioOutline
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceElevated
+import com.example.ui.viewmodel.AiImageGenState
 import com.example.ui.viewmodel.RenderState
 import com.example.ui.viewmodel.StudioDraft
 import kotlinx.coroutines.delay
@@ -103,6 +111,7 @@ import java.util.Locale
 fun StoryboardEditorScreen(
     draft: StudioDraft,
     renderState: RenderState,
+    aiImageState: AiImageGenState,
     onUpdateScene: (VideoScene) -> Unit,
     onAddScene: () -> Unit,
     onRemoveScene: (String) -> Unit,
@@ -113,7 +122,11 @@ fun StoryboardEditorScreen(
     onDismissRenderState: () -> Unit,
     onOpenPlayer: (VideoProject) -> Unit,
     onGoToCreate: () -> Unit,
-    onRegenerateAi: () -> Unit
+    onRegenerateAi: () -> Unit,
+    onGenerateAllHaulVisuals: () -> Unit,
+    onGenerateAiImageForScene: (String) -> Unit,
+    onClearGeneratedImage: (String) -> Unit,
+    onDismissAiImageError: () -> Unit
 ) {
     val context = LocalContext.current
     var editingScene by remember { mutableStateOf<VideoScene?>(null) }
@@ -213,9 +226,13 @@ fun StoryboardEditorScreen(
 
     val safePreviewIdx = previewSceneIndex.coerceIn(0, draft.scenes.lastIndex)
     val activePreviewScene = draft.scenes[safePreviewIdx]
-    val previewPhotoPath = draft.photoPaths.getOrNull(
+    val activeAiPath = activePreviewScene.generatedImagePath?.takeIf { File(it).exists() }
+    val previewPhotoPath = activeAiPath ?: draft.photoPaths.getOrNull(
         activePreviewScene.photoIndex.coerceIn(0, (draft.photoPaths.size - 1).coerceAtLeast(0))
     )
+    val isHaulMode = draft.template == VideoTemplate.HAUL_REVIEW || draft.style.usesBoutiqueBackdrop
+    val isPreviewFirst = safePreviewIdx == 0 || activePreviewScene.visualRole == SceneVisualRole.UNBOXING
+    val isPreviewLast = safePreviewIdx == draft.scenes.lastIndex || activePreviewScene.visualRole == SceneVisualRole.CTA_OUTRO
 
     val animatedScale by animateFloatAsState(
         targetValue = if (isPreviewPlaying) 1.07f else 1.0f,
@@ -245,7 +262,7 @@ fun StoryboardEditorScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${draft.scenes.size} scenes • Total ${draft.totalSceneDurationSec}s • ${draft.aspectRatio.label} • ${draft.style.label}",
+                            text = "${draft.template.label} • ${draft.audience.shortLabel} • ${draft.scenes.size} scenes • ${draft.totalSceneDurationSec}s",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -282,6 +299,23 @@ fun StoryboardEditorScreen(
                                     )
                                 )
                         ) {
+                            if (isHaulMode) {
+                                AsyncImage(
+                                    model = R.drawable.img_boutique_backdrop,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Color(draft.style.bgTopHex).copy(
+                                                alpha = if (draft.style.isLight) 0.42f else 0.72f
+                                            )
+                                        )
+                                )
+                            }
                             if (previewPhotoPath != null) {
                                 AsyncImage(
                                     model = File(previewPhotoPath),
@@ -301,8 +335,8 @@ fun StoryboardEditorScreen(
                                     .background(
                                         Brush.verticalGradient(
                                             listOf(
-                                                Color.Black.copy(alpha = 0.25f),
-                                                Color.Black.copy(alpha = 0.72f)
+                                                Color.Black.copy(alpha = if (isHaulMode && isPreviewFirst) 0.36f else 0.18f),
+                                                Color.Black.copy(alpha = 0.68f)
                                             )
                                         )
                                     )
@@ -333,13 +367,29 @@ fun StoryboardEditorScreen(
                                 }
                             }
 
-                            if (activePreviewScene.badge.isNotBlank()) {
+                            // Role pill in top-right corner of preview
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(end = 12.dp, top = 24.dp)
+                            ) {
+                                Text(
+                                    text = if (activeAiPath != null) "AI ${activePreviewScene.visualRole.label}" else activePreviewScene.visualRole.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (activeAiPath != null) AmberGold else Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+
+                            if (activePreviewScene.badge.isNotBlank() && !(isHaulMode && isPreviewFirst)) {
                                 Surface(
                                     color = Color(draft.style.accentHex),
                                     shape = RoundedCornerShape(50),
                                     modifier = Modifier
                                         .align(Alignment.TopStart)
-                                        .padding(start = 12.dp, top = 26.dp)
+                                        .padding(start = 12.dp, top = 24.dp)
                                 ) {
                                     Text(
                                         text = activePreviewScene.badge.uppercase(),
@@ -350,30 +400,88 @@ fun StoryboardEditorScreen(
                                 }
                             }
 
+                            // Top haul header on Scene 1 / Unboxing
+                            if (isHaulMode && isPreviewFirst) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(top = 24.dp, start = 16.dp, end = 16.dp)
+                                ) {
+                                    Text(
+                                        text = activePreviewScene.headline.ifBlank { "Top Picks" },
+                                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = Color.White,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .padding(horizontal = 16.dp, vertical = 14.dp)
                             ) {
-                                Text(
-                                    text = activePreviewScene.headline,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    color = Color.White,
-                                    textAlign = TextAlign.Center,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (activePreviewScene.subtitle.isNotBlank()) {
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        text = activePreviewScene.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White.copy(alpha = 0.86f),
-                                        textAlign = TextAlign.Center,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                if (isHaulMode && isPreviewLast && draft.ctaText.isNotBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        border = BorderStroke(1.5.dp, Color.White),
+                                        color = Color.Transparent,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    listOf(Color(draft.style.accentHex), Color(draft.style.secondaryHex))
+                                                )
+                                            )
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                                        ) {
+                                            if (draft.audience != TargetAudience.MEN) {
+                                                Icon(
+                                                    Icons.Default.Favorite,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                            }
+                                            Text(
+                                                text = draft.ctaText,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    if (!(isHaulMode && isPreviewFirst)) {
+                                        Text(
+                                            text = activePreviewScene.headline,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = Color.White,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (activePreviewScene.subtitle.isNotBlank()) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = activePreviewScene.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color.White.copy(alpha = 0.90f),
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -469,9 +577,88 @@ fun StoryboardEditorScreen(
                 }
             }
 
+            // Optional AI Haul Try-On & Unboxing Visual Generator Card
+            item {
+                val aiGenBusy = aiImageState is AiImageGenState.Generating
+                Surface(
+                    color = StudioSurface,
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, AmberGold.copy(alpha = 0.48f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AmberGold, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "AI ${draft.audience.shortLabel} Haul & Mirror Try-On Frames",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                        Text(
+                            text = "Optional: creates realistic unboxing, hand-held showcase & mirror try-on photos matching your exact dress/product. Works best with Firebase Blaze enabled; you can also render directly with your uploaded photos!",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (aiImageState is AiImageGenState.Error) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    modifier = Modifier.padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = aiImageState.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = onDismissAiImageError) {
+                                        Text("OK")
+                                    }
+                                }
+                            }
+                        }
+                        OutlinedButton(
+                            enabled = !aiGenBusy,
+                            onClick = onGenerateAllHaulVisuals,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, AmberGold),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AmberGold),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("generate_ai_haul_frames_button")
+                        ) {
+                            if (aiGenBusy) {
+                                CircularProgressIndicator(
+                                    color = AmberGold,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Generating AI Frames…")
+                            } else {
+                                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Generate AI Haul Try-On Frames")
+                            }
+                        }
+                    }
+                }
+            }
+
             // Scene Cards
             itemsIndexed(draft.scenes, key = { _, s -> s.id }) { index, scene ->
-                val photoPath = draft.photoPaths.getOrNull(
+                val sceneAiPath = scene.generatedImagePath?.takeIf { File(it).exists() }
+                val photoPath = sceneAiPath ?: draft.photoPaths.getOrNull(
                     scene.photoIndex.coerceIn(0, (draft.photoPaths.size - 1).coerceAtLeast(0))
                 )
                 val isSelectedPreview = index == safePreviewIdx
@@ -492,29 +679,55 @@ fun StoryboardEditorScreen(
                         modifier = Modifier.padding(12.dp)
                     ) {
                         if (photoPath != null) {
-                            AsyncImage(
-                                model = File(photoPath),
-                                contentDescription = "Scene ${index + 1} thumbnail",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                            )
+                            Box(modifier = Modifier.size(64.dp)) {
+                                AsyncImage(
+                                    model = File(photoPath),
+                                    contentDescription = "Scene ${index + 1} thumbnail",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(12.dp))
+                                )
+                                if (sceneAiPath != null) {
+                                    Surface(
+                                        color = AmberGold,
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(3.dp)
+                                    ) {
+                                        Text(
+                                            text = "AI",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                            color = StudioObsidian,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Text(
                                     text = "Scene ${index + 1} • ${scene.durationSec}s",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = AmberGold
                                 )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = scene.motion.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Surface(
+                                    color = CoralFlame.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = scene.visualRole.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CoralFlame,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                             Spacer(Modifier.height(2.dp))
                             Text(
@@ -537,10 +750,30 @@ fun StoryboardEditorScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Row {
                                 IconButton(
+                                    enabled = aiImageState !is AiImageGenState.Generating,
+                                    onClick = { onGenerateAiImageForScene(scene.id) },
+                                    modifier = Modifier.testTag("generate_scene_ai_$index")
+                                ) {
+                                    Icon(
+                                        Icons.Default.AutoAwesome,
+                                        contentDescription = "Generate AI frame for scene ${index + 1}",
+                                        tint = AmberGold,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
                                     onClick = { editingScene = scene },
                                     modifier = Modifier.testTag("edit_scene_$index")
                                 ) {
                                     Icon(Icons.Default.Edit, contentDescription = "Edit scene", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            Row {
+                                IconButton(
+                                    enabled = index > 0,
+                                    onClick = { onMoveScene(index, -1) }
+                                ) {
+                                    Icon(Icons.Default.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(16.dp))
                                 }
                                 if (draft.scenes.size > 1) {
                                     IconButton(
@@ -551,17 +784,9 @@ fun StoryboardEditorScreen(
                                             Icons.Default.Delete,
                                             contentDescription = "Delete scene",
                                             tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(18.dp)
+                                            modifier = Modifier.size(16.dp)
                                         )
                                     }
-                                }
-                            }
-                            Row {
-                                IconButton(
-                                    enabled = index > 0,
-                                    onClick = { onMoveScene(index, -1) }
-                                ) {
-                                    Icon(Icons.Default.ArrowUpward, contentDescription = "Move up", modifier = Modifier.size(16.dp))
                                 }
                                 IconButton(
                                     enabled = index < draft.scenes.lastIndex,
@@ -623,10 +848,43 @@ fun StoryboardEditorScreen(
             scene = target,
             photoCount = draft.photoPaths.size.coerceAtLeast(1),
             onDismiss = { editingScene = null },
+            onClearGeneratedImage = {
+                onClearGeneratedImage(target.id)
+                editingScene = target.copy(generatedImagePath = null)
+            },
             onSave = { updated ->
                 onUpdateScene(updated)
                 editingScene = null
             }
+        )
+    }
+
+    // AI Try-On / Unboxing Image Generation Progress Dialog
+    if (aiImageState is AiImageGenState.Generating) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Creating AI Haul Frame…") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Frame ${aiImageState.currentIndex}/${aiImageState.totalCount}: ${aiImageState.label}",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    LinearProgressIndicator(
+                        color = AmberGold,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
+                    Text(
+                        text = "Keeping your exact dress / product colors & details…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = { }
         )
     }
 
@@ -718,6 +976,7 @@ private fun EditSceneDialog(
     scene: VideoScene,
     photoCount: Int,
     onDismiss: () -> Unit,
+    onClearGeneratedImage: () -> Unit,
     onSave: (VideoScene) -> Unit
 ) {
     var headline by remember(scene.id) { mutableStateOf(scene.headline) }
@@ -727,6 +986,7 @@ private fun EditSceneDialog(
     var durationSec by remember(scene.id) { mutableIntStateOf(scene.durationSec) }
     var motion by remember(scene.id) { mutableStateOf(scene.motion) }
     var transition by remember(scene.id) { mutableStateOf(scene.transition) }
+    var visualRole by remember(scene.id) { mutableStateOf(scene.visualRole) }
     var photoIndex by remember(scene.id) { mutableIntStateOf(scene.photoIndex.coerceIn(0, photoCount - 1)) }
 
     AlertDialog(
@@ -737,6 +997,19 @@ private fun EditSceneDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.verticalScroll(rememberScrollState())
             ) {
+                if (!scene.generatedImagePath.isNullOrBlank()) {
+                    OutlinedButton(
+                        onClick = onClearGeneratedImage,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Use Original Uploaded Photo")
+                    }
+                }
                 OutlinedTextField(
                     value = headline,
                     onValueChange = { headline = it },
@@ -771,6 +1044,21 @@ private fun EditSceneDialog(
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = { if (durationSec > 2) durationSec-- }) { Text("−") }
                     TextButton(onClick = { if (durationSec < 10) durationSec++ }) { Text("+") }
+                }
+
+                Text("Scene Role", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
+                    SceneVisualRole.entries.forEach { role ->
+                        FilterChip(
+                            selected = visualRole == role,
+                            onClick = { visualRole = role },
+                            label = { Text(role.label) },
+                            modifier = Modifier.height(48.dp)
+                        )
+                    }
                 }
 
                 if (photoCount > 1) {
@@ -831,6 +1119,7 @@ private fun EditSceneDialog(
                             durationSec = durationSec,
                             motion = motion,
                             transition = transition,
+                            visualRole = visualRole,
                             photoIndex = photoIndex
                         )
                     )

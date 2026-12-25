@@ -2,6 +2,7 @@ package com.example.video
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -25,18 +26,21 @@ import com.example.R
 import com.example.data.MotionType
 import com.example.data.MusicMood
 import com.example.data.ProjectRepository
+import com.example.data.SceneVisualRole
+import com.example.data.TargetAudience
 import com.example.data.TransitionType
 import com.example.data.VideoProject
 import com.example.data.VideoScene
 import com.example.data.VideoStyle
+import com.example.data.VideoTemplate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.ByteBuffer
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -113,6 +117,31 @@ class ProductVideoRenderer(
         }
         require(loadedPhotos.isNotEmpty()) { "Could not load your selected product photo(s)." }
 
+        val isHaulMode = project.template == VideoTemplate.HAUL_REVIEW || project.style.usesBoutiqueBackdrop
+        val boutiqueBackdrop: Bitmap? = if (isHaulMode) {
+            runCatching {
+                val opts = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeResource(context.resources, R.drawable.img_boutique_backdrop, opts)
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        // Load optional AI-generated haul/try-on images per scene (deduplicated by path for memory safety)
+        val aiBitmapCache = mutableMapOf<String, Bitmap>()
+        val sceneBitmaps: List<Bitmap?> = project.scenes.map { scene ->
+            val path = scene.generatedImagePath
+            if (path.isNullOrBlank()) {
+                null
+            } else {
+                aiBitmapCache[path] ?: repository.decodeFileScaled(path, maxEdge = maxOf(width, height))?.also {
+                    aiBitmapCache[path] = it
+                }
+            }
+        }
+
         val dominantTint = extractDominantColor(loadedPhotos.first(), project.style.accentHex.toInt())
         val bokehDots = List(18) { i ->
             val seed = (i * 73 + 19) % 100
@@ -149,7 +178,11 @@ class ProductVideoRenderer(
                 totalDurationSec = totalDurationSec,
                 windows = windows,
                 photos = loadedPhotos,
+                sceneBitmaps = sceneBitmaps,
+                boutiqueBackdrop = boutiqueBackdrop,
                 style = project.style,
+                template = project.template,
+                audience = project.audience,
                 dominantTint = dominantTint,
                 bokehDots = bokehDots,
                 priceOffer = project.priceOffer,
@@ -363,7 +396,11 @@ class ProductVideoRenderer(
                         totalDurationSec = totalDurationSec,
                         windows = windows,
                         photos = loadedPhotos,
+                        sceneBitmaps = sceneBitmaps,
+                        boutiqueBackdrop = boutiqueBackdrop,
                         style = project.style,
+                        template = project.template,
+                        audience = project.audience,
                         dominantTint = dominantTint,
                         bokehDots = bokehDots,
                         priceOffer = project.priceOffer,
@@ -413,6 +450,8 @@ class ProductVideoRenderer(
             }
             runCatching { muxer?.release() }
             loadedPhotos.forEach { runCatching { it.recycle() } }
+            aiBitmapCache.values.forEach { runCatching { it.recycle() } }
+            runCatching { boutiqueBackdrop?.recycle() }
         }
     }
 
@@ -424,7 +463,11 @@ class ProductVideoRenderer(
         totalDurationSec: Float,
         windows: List<SceneWindow>,
         photos: List<Bitmap>,
+        sceneBitmaps: List<Bitmap?>,
+        boutiqueBackdrop: Bitmap?,
         style: VideoStyle,
+        template: VideoTemplate,
+        audience: TargetAudience,
         dominantTint: Int,
         bokehDots: List<BokehDot>,
         priceOffer: String,
@@ -432,16 +475,34 @@ class ProductVideoRenderer(
     ) {
         val w = width.toFloat()
         val h = height.toFloat()
+        val isHaulMode = template == VideoTemplate.HAUL_REVIEW || style.usesBoutiqueBackdrop
 
-        // 1. Studio gradient background + dominant color radial glow
-        drawStudioBackground(canvas, w, h, timeSec, style, dominantTint, bokehDots)
-
-        // 2. Find current and optional previous scene for smooth transition
+        // 1. Find current and optional previous scene for smooth transition
         val currentIdx = windows.indexOfFirst { timeSec < it.endSec }.takeIf { it >= 0 } ?: windows.lastIndex
         val current = windows[currentIdx]
         val localTime = (timeSec - current.startSec).coerceAtLeast(0f)
         val sceneDur = (current.endSec - current.startSec).coerceAtLeast(1f)
         val sceneProgress = (localTime / sceneDur).coerceIn(0f, 1f)
+
+        // 2. Studio gradient or sunlit Boutique Haul room backdrop + floating bokeh/hearts
+        drawStudioBackground(
+            canvas = canvas,
+            w = w,
+            h = h,
+            timeSec = timeSec,
+            totalDurationSec = totalDurationSec,
+            style = style,
+            boutiqueBackdrop = boutiqueBackdrop,
+            isHaulMode = isHaulMode,
+            dominantTint = dominantTint,
+            bokehDots = bokehDots,
+            showFloatingHearts = isHaulMode && (
+                current.index == 0 ||
+                    current.index == windows.lastIndex ||
+                    current.scene.visualRole == SceneVisualRole.UNBOXING ||
+                    current.scene.visualRole == SceneVisualRole.CTA_OUTRO
+                ) && audience != TargetAudience.MEN
+        )
 
         val transAlpha = if (currentIdx > 0 && localTime < TRANSITION_SEC) {
             easeOutCubic(localTime / TRANSITION_SEC)
@@ -462,7 +523,10 @@ class ProductVideoRenderer(
                 offsetX = if (current.scene.transition == TransitionType.SLIDE_LEFT) -w * 0.25f * transAlpha else 0f,
                 scaleBoost = 1f,
                 photos = photos,
+                sceneBitmaps = sceneBitmaps,
                 style = style,
+                isHaulMode = isHaulMode,
+                audience = audience,
                 priceOffer = priceOffer,
                 ctaText = ctaText
             )
@@ -488,7 +552,10 @@ class ProductVideoRenderer(
             offsetX = enterOffsetX,
             scaleBoost = enterScale,
             photos = photos,
+            sceneBitmaps = sceneBitmaps,
             style = style,
+            isHaulMode = isHaulMode,
+            audience = audience,
             priceOffer = priceOffer,
             ctaText = ctaText
         )
@@ -502,19 +569,52 @@ class ProductVideoRenderer(
         w: Float,
         h: Float,
         timeSec: Float,
+        totalDurationSec: Float,
         style: VideoStyle,
+        boutiqueBackdrop: Bitmap?,
+        isHaulMode: Boolean,
         dominantTint: Int,
-        bokehDots: List<BokehDot>
+        bokehDots: List<BokehDot>,
+        showFloatingHearts: Boolean
     ) {
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, 0f, w * 0.4f, h,
-                style.bgTopHex.toInt(),
-                style.bgBottomHex.toInt(),
-                Shader.TileMode.CLAMP
-            )
+        if (boutiqueBackdrop != null && !boutiqueBackdrop.isRecycled) {
+            val globalProgress = (timeSec / totalDurationSec.coerceAtLeast(1f)).coerceIn(0f, 1f)
+            val zoom = 1.02f + 0.08f * easeInOutSine(globalProgress)
+            val baseScale = maxOf(w / boutiqueBackdrop.width.toFloat(), h / boutiqueBackdrop.height.toFloat())
+            val drawW = boutiqueBackdrop.width * baseScale * zoom
+            val drawH = boutiqueBackdrop.height * baseScale * zoom
+            val driftX = w * 0.015f * sin(timeSec * 0.35f)
+            val drawLeft = (w - drawW) * 0.5f + driftX
+            val drawTop = (h - drawH) * 0.5f
+            val bgImgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(boutiqueBackdrop, null, RectF(drawLeft, drawTop, drawLeft + drawW, drawTop + drawH), bgImgPaint)
+
+            // Soft atmospheric tint matching the selected style (warm airy veil for light themes, moody editorial for dark themes)
+            val veilTop = if (style.isLight) {
+                ColorUtils.setAlphaComponent(style.bgTopHex.toInt(), 92)
+            } else {
+                ColorUtils.setAlphaComponent(style.bgTopHex.toInt(), 188)
+            }
+            val veilBottom = if (style.isLight) {
+                ColorUtils.setAlphaComponent(style.bgBottomHex.toInt(), 118)
+            } else {
+                ColorUtils.setAlphaComponent(style.bgBottomHex.toInt(), 218)
+            }
+            val veilPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(0f, 0f, 0f, h, veilTop, veilBottom, Shader.TileMode.CLAMP)
+            }
+            canvas.drawRect(0f, 0f, w, h, veilPaint)
+        } else {
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    0f, 0f, w * 0.4f, h,
+                    style.bgTopHex.toInt(),
+                    style.bgBottomHex.toInt(),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, w, h, bgPaint)
         }
-        canvas.drawRect(0f, 0f, w, h, bgPaint)
 
         // Breathing spotlight aura tinted with product color
         val glowX = w * (0.5f + 0.08f * sin(timeSec * 0.6f))
@@ -524,7 +624,7 @@ class ProductVideoRenderer(
         val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
                 glowX, glowY, glowRadius,
-                ColorUtils.setAlphaComponent(glowColor, if (style.isLight) 42 else 82),
+                ColorUtils.setAlphaComponent(glowColor, if (style.isLight) 34 else 72),
                 Color.TRANSPARENT,
                 Shader.TileMode.CLAMP
             )
@@ -535,16 +635,16 @@ class ProductVideoRenderer(
         val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = RadialGradient(
                 w * 0.85f, h * 0.78f, maxOf(w, h) * 0.45f,
-                ColorUtils.setAlphaComponent(style.secondaryHex.toInt(), if (style.isLight) 28 else 56),
+                ColorUtils.setAlphaComponent(style.secondaryHex.toInt(), if (style.isLight) 24 else 48),
                 Color.TRANSPARENT,
                 Shader.TileMode.CLAMP
             )
         }
         canvas.drawRect(0f, 0f, w, h, rimPaint)
 
-        // Soft floating bokeh particles
+        // Soft floating golden bokeh sparkles
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val dotBase = if (style.isLight) style.secondaryHex.toInt() else Color.WHITE
+        val dotBase = if (style.isLight || isHaulMode) style.secondaryHex.toInt() else Color.WHITE
         for (dot in bokehDots) {
             val dy = (dot.yFrac - timeSec * dot.speed).let { y -> ((y % 1f) + 1f) % 1f }
             val dx = (dot.xFrac + 0.02f * sin(timeSec * 0.9f + dot.phase)).coerceIn(0f, 1f)
@@ -552,6 +652,37 @@ class ProductVideoRenderer(
             dotPaint.color = ColorUtils.setAlphaComponent(dotBase, (dot.alpha * pulse * 255f).toInt().coerceIn(0, 255))
             canvas.drawCircle(dx * w, dy * h, dot.radiusFrac * min(w, h), dotPaint)
         }
+
+        // Delicate rising heart accents for boutique fashion haul intros & CTA outros
+        if (showFloatingHearts) {
+            val heartPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.style = Paint.Style.FILL
+            }
+            for (i in 0 until 7) {
+                val baseX = ((i * 19 + 8) % 92) / 100f
+                val drift = 0.03f * sin(timeSec * 1.1f + i * 1.3f)
+                val hx = (baseX + drift).coerceIn(0.06f, 0.94f) * w
+                val hyFrac = ((0.96f - ((timeSec * (0.045f + (i % 3) * 0.012f) + i * 0.16f) % 1f)))
+                val hy = hyFrac * h
+                val hs = min(w, h) * (0.024f + (i % 3) * 0.008f)
+                val edgeFade = (min(hyFrac, 1f - hyFrac) * 4f).coerceIn(0f, 1f)
+                heartPaint.color = ColorUtils.setAlphaComponent(
+                    if (i % 2 == 0) style.accentHex.toInt() else style.secondaryHex.toInt(),
+                    (edgeFade * 115f).toInt().coerceIn(0, 140)
+                )
+                drawHeart(canvas, hx, hy, hs, heartPaint)
+            }
+        }
+    }
+
+    private fun drawHeart(canvas: Canvas, cx: Float, cy: Float, size: Float, paint: Paint) {
+        val path = Path().apply {
+            moveTo(cx, cy + size * 0.42f)
+            cubicTo(cx - size * 0.72f, cy - size * 0.08f, cx - size * 0.66f, cy - size * 0.68f, cx, cy - size * 0.22f)
+            cubicTo(cx + size * 0.66f, cy - size * 0.68f, cx + size * 0.72f, cy - size * 0.08f, cx, cy + size * 0.42f)
+            close()
+        }
+        canvas.drawPath(path, paint)
     }
 
     private fun drawSceneLayer(
@@ -565,42 +696,74 @@ class ProductVideoRenderer(
         offsetX: Float,
         scaleBoost: Float,
         photos: List<Bitmap>,
+        sceneBitmaps: List<Bitmap?>,
         style: VideoStyle,
+        isHaulMode: Boolean,
+        audience: TargetAudience,
         priceOffer: String,
         ctaText: String
     ) {
         val scene = window.scene
-        val photo = photos[scene.photoIndex.coerceIn(0, photos.lastIndex)]
+        val aiBmp = sceneBitmaps.getOrNull(window.index)
+        val photo = if (aiBmp != null && !aiBmp.isRecycled) {
+            aiBmp
+        } else {
+            photos[scene.photoIndex.coerceIn(0, photos.lastIndex)]
+        }
         val isPortrait = h > w
-        val isSquare = kotlin.math.abs(h - w) < 40f
+        val isSquare = abs(h - w) < 40f
+        val isFirstScene = window.index == 0
         val isLastScene = window.index == totalScenes - 1
+        val isTryOnOrOutro = scene.visualRole == SceneVisualRole.TRY_ON ||
+            scene.visualRole == SceneVisualRole.CTA_OUTRO ||
+            (isHaulMode && isLastScene)
+        val isUnboxingIntro = isHaulMode && (isFirstScene || scene.visualRole == SceneVisualRole.UNBOXING)
         val minDim = min(w, h)
 
         canvas.save()
         canvas.translate(offsetX, 0f)
         if (scaleBoost != 1f) {
-            canvas.scale(scaleBoost, scaleBoost, w * 0.5f, h * 0.45f)
+            canvas.scale(scaleBoost, scaleBoost, w * 0.5f, h * 0.46f)
         }
 
-        // Compute product pedestal card rectangle
+        // Compute product / dress showcase frame rectangle
         val cardRect = when {
-            isPortrait -> RectF(w * 0.08f, h * 0.12f, w * 0.92f, h * 0.62f)
-            isSquare -> RectF(w * 0.11f, h * 0.11f, w * 0.89f, h * 0.61f)
-            else -> RectF(w * 0.06f, h * 0.12f, w * 0.54f, h * 0.86f)
+            isHaulMode && isPortrait && isTryOnOrOutro ->
+                RectF(w * 0.06f, h * 0.095f, w * 0.94f, h * 0.77f)
+            isHaulMode && isPortrait && isUnboxingIntro ->
+                RectF(w * 0.07f, h * 0.215f, w * 0.93f, h * 0.785f)
+            isHaulMode && isPortrait ->
+                RectF(w * 0.07f, h * 0.115f, w * 0.93f, h * 0.725f)
+            isPortrait ->
+                RectF(w * 0.08f, h * 0.12f, w * 0.92f, h * 0.62f)
+            isSquare ->
+                RectF(w * 0.11f, h * 0.11f, w * 0.89f, h * 0.63f)
+            else ->
+                RectF(w * 0.06f, h * 0.12f, w * 0.54f, h * 0.86f)
         }
-        val cornerRadius = minDim * 0.055f
+        val cornerRadius = minDim * (if (isHaulMode) 0.048f else 0.055f)
 
-        // Soft shadow behind pedestal card
+        // Soft studio drop shadow behind card
         val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = ColorUtils.setAlphaComponent(Color.BLACK, (alpha * (if (style.isLight) 45 else 115)).toInt())
+            color = ColorUtils.setAlphaComponent(Color.BLACK, (alpha * (if (style.isLight) 42 else 115)).toInt())
         }
         val shadowRect = RectF(
             cardRect.left + 6f,
-            cardRect.top + 18f,
+            cardRect.top + 16f,
             cardRect.right + 6f,
-            cardRect.bottom + 24f
+            cardRect.bottom + 22f
         )
         canvas.drawRoundRect(shadowRect, cornerRadius, cornerRadius, shadowPaint)
+
+        // White boutique polaroid mat backing in light haul mode
+        if (isHaulMode && style.isLight) {
+            val matPad = minDim * 0.015f
+            val matRect = RectF(cardRect.left - matPad, cardRect.top - matPad, cardRect.right + matPad, cardRect.bottom + matPad)
+            val matPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = ColorUtils.setAlphaComponent(Color.WHITE, (alpha * 242f).toInt())
+            }
+            canvas.drawRoundRect(matRect, cornerRadius + matPad * 0.6f, cornerRadius + matPad * 0.6f, matPaint)
+        }
 
         // Card fill backdrop
         val cardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -608,7 +771,7 @@ class ProductVideoRenderer(
         }
         canvas.drawRoundRect(cardRect, cornerRadius, cornerRadius, cardBgPaint)
 
-        // Clip and draw product photo with smooth Ken Burns motion
+        // Clip and draw product / outfit photo with smooth Ken Burns motion
         canvas.save()
         val clipPath = Path().apply {
             addRoundRect(cardRect, cornerRadius, cornerRadius, Path.Direction.CW)
@@ -619,45 +782,46 @@ class ProductVideoRenderer(
         val motionScale: Float
         val panX: Float
         val panY: Float
-        val maxPanX = cardRect.width() * 0.045f
-        val maxPanY = cardRect.height() * 0.04f
+        val maxPanX = cardRect.width() * 0.042f
+        val maxPanY = cardRect.height() * 0.036f
         when (scene.motion) {
             MotionType.ZOOM_IN -> {
-                motionScale = 1.0f + 0.14f * eased
+                motionScale = 1.0f + 0.11f * eased
                 panX = 0f; panY = 0f
             }
             MotionType.ZOOM_OUT -> {
-                motionScale = 1.15f - 0.14f * eased
+                motionScale = 1.12f - 0.11f * eased
                 panX = 0f; panY = 0f
             }
             MotionType.PAN_LEFT -> {
-                motionScale = 1.12f
+                motionScale = 1.10f
                 panX = maxPanX * (1f - 2f * eased)
                 panY = 0f
             }
             MotionType.PAN_RIGHT -> {
-                motionScale = 1.12f
+                motionScale = 1.10f
                 panX = maxPanX * (-1f + 2f * eased)
                 panY = 0f
             }
             MotionType.FLOAT_UP -> {
-                motionScale = 1.10f
+                motionScale = 1.08f
                 panX = 0f
                 panY = maxPanY * (1f - 2f * eased)
             }
             MotionType.KEN_BURNS -> {
-                motionScale = 1.02f + 0.14f * eased
+                motionScale = 1.02f + 0.11f * eased
                 panX = maxPanX * (eased - 0.5f)
                 panY = maxPanY * (0.5f - eased)
             }
         }
 
-        // Aspect-fill (center-crop) inside pedestal card
+        // Aspect-fill (center-crop, slightly upper-biased for try-on portraits so faces stay centered)
         val baseScale = maxOf(cardRect.width() / photo.width.toFloat(), cardRect.height() / photo.height.toFloat())
         val drawW = photo.width * baseScale * motionScale
         val drawH = photo.height * baseScale * motionScale
         val drawLeft = cardRect.centerX() - drawW * 0.5f + panX
-        val drawTop = cardRect.centerY() - drawH * 0.5f + panY
+        val verticalBias = if (isTryOnOrOutro) 0.34f else 0.5f
+        val drawTop = cardRect.top + (cardRect.height() - drawH) * verticalBias + panY
         val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             this.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
         }
@@ -666,9 +830,9 @@ class ProductVideoRenderer(
         // Subtle inner bottom vignette inside photo card for polish
         val vigPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
-                0f, cardRect.centerY(), 0f, cardRect.bottom,
+                0f, cardRect.bottom - cardRect.height() * 0.34f, 0f, cardRect.bottom,
                 Color.TRANSPARENT,
-                ColorUtils.setAlphaComponent(Color.BLACK, (alpha * 85f).toInt()),
+                ColorUtils.setAlphaComponent(Color.BLACK, (alpha * (if (isHaulMode) 96f else 85f)).toInt()),
                 Shader.TileMode.CLAMP
             )
         }
@@ -679,23 +843,26 @@ class ProductVideoRenderer(
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.style = Paint.Style.STROKE
             strokeWidth = maxOf(2f, minDim * 0.0045f)
-            color = ColorUtils.setAlphaComponent(style.accentHex.toInt(), (alpha * 165f).toInt())
+            color = ColorUtils.setAlphaComponent(
+                if (isHaulMode && style.isLight) Color.WHITE else style.accentHex.toInt(),
+                (alpha * (if (isHaulMode && style.isLight) 230f else 165f)).toInt()
+            )
         }
         canvas.drawRoundRect(cardRect, cornerRadius, cornerRadius, borderPaint)
 
-        // Badge pill overlapping top-left corner of pedestal card
-        if (scene.badge.isNotBlank()) {
+        // Badge pill overlapping top-left corner of pedestal card (skip when unboxing header dominates top)
+        if (scene.badge.isNotBlank() && !(isUnboxingIntro && isPortrait)) {
             val badgePop = easeOutBack((sceneProgress * 4.5f).coerceIn(0f, 1f))
             val badgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 typeface = displayTypeface
-                textSize = minDim * 0.036f
+                textSize = minDim * 0.035f
                 color = if (style.isLight) Color.WHITE else Color.rgb(12, 16, 24)
                 this.alpha = (alpha * 255f).toInt()
             }
             val label = scene.badge.uppercase()
             val textW = badgeTextPaint.measureText(label)
             val padH = minDim * 0.038f
-            val padV = minDim * 0.019f
+            val padV = minDim * 0.018f
             val bRect = RectF(
                 cardRect.left + minDim * 0.032f,
                 cardRect.top + minDim * 0.032f,
@@ -718,8 +885,96 @@ class ProductVideoRenderer(
             canvas.restore()
         }
 
-        // Caption & headline panel (below card on portrait/square, right side on landscape)
         val textEnter = easeOutCubic((sceneProgress * 3.8f).coerceIn(0f, 1f))
+        val combinedTextAlpha = (alpha * textEnter * 255f).toInt().coerceIn(0, 255)
+
+        // Signature Reference-Video Top Header on Scene 1 / Unboxing in Portrait Haul Mode
+        if (isUnboxingIntro && isPortrait) {
+            val headerW = (w * 0.88f).toInt().coerceAtLeast(10)
+            val headerLeft = w * 0.06f
+            val headerTop = h * 0.082f + (1f - textEnter) * h * 0.015f
+            val headText = scene.headline.ifBlank { "Top Picks" }
+
+            val headPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = displayTypeface
+                textSize = minDim * 0.095f
+                color = ColorUtils.setAlphaComponent(style.textHex.toInt(), combinedTextAlpha)
+                setShadowLayer(
+                    10f, 0f, 4f,
+                    ColorUtils.setAlphaComponent(if (style.isLight) Color.WHITE else Color.BLACK, (combinedTextAlpha * 0.72f).toInt())
+                )
+            }
+            val headLayout = StaticLayout.Builder
+                .obtain(headText, 0, headText.length, headPaint, headerW)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                .setMaxLines(1)
+                .build()
+            canvas.save()
+            canvas.translate(headerLeft, headerTop)
+            headLayout.draw(canvas)
+            canvas.restore()
+
+            if (scene.subtitle.isNotBlank()) {
+                val subTop = headerTop + headLayout.height + minDim * 0.012f
+                val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    typeface = bodyTypeface
+                    textSize = minDim * 0.036f
+                    color = ColorUtils.setAlphaComponent(Color.WHITE, combinedTextAlpha)
+                }
+                val subLayout = StaticLayout.Builder
+                    .obtain(scene.subtitle, 0, scene.subtitle.length, subPaint, (w * 0.78f).toInt().coerceAtLeast(10))
+                    .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                    .setMaxLines(2)
+                    .build()
+                val pillW = min(w * 0.86f, (0 until subLayout.lineCount).maxOfOrNull { subLayout.getLineWidth(it) }?.plus(minDim * 0.075f) ?: w * 0.5f)
+                val pillH = subLayout.height + minDim * 0.022f
+                val pillRect = RectF((w - pillW) * 0.5f, subTop, (w + pillW) * 0.5f, subTop + pillH)
+                val pillBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = ColorUtils.setAlphaComponent(style.accentHex.toInt(), (combinedTextAlpha * 0.9f).toInt())
+                }
+                canvas.drawRoundRect(pillRect, pillH * 0.5f, pillH * 0.5f, pillBg)
+                canvas.save()
+                canvas.translate(w * 0.11f, subTop + minDim * 0.011f)
+                subLayout.draw(canvas)
+                canvas.restore()
+            }
+
+            // Bottom subtle combo / offer pill below unboxing card
+            if (scene.badge.isNotBlank() || priceOffer.isNotBlank()) {
+                val bottomTag = listOf(scene.badge, priceOffer).filter { it.isNotBlank() }.joinToString(" • ")
+                val tagPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    typeface = displayTypeface
+                    textSize = minDim * 0.046f
+                    color = ColorUtils.setAlphaComponent(style.textHex.toInt(), combinedTextAlpha)
+                }
+                val tw = tagPaint.measureText(bottomTag)
+                val padX = minDim * 0.065f
+                val padY = minDim * 0.024f
+                val btnW = min(w * 0.86f, tw + padX * 2f)
+                val btnH = tagPaint.textSize + padY * 2f
+                val btnTop = cardRect.bottom + minDim * 0.042f
+                val btnRect = RectF((w - btnW) * 0.5f, btnTop, (w + btnW) * 0.5f, btnTop + btnH)
+                val btnBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = ColorUtils.setAlphaComponent(
+                        if (style.isLight) Color.WHITE else style.cardHex.toInt(),
+                        (combinedTextAlpha * 0.94f).toInt()
+                    )
+                }
+                val btnStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.style = Paint.Style.STROKE
+                    strokeWidth = 3f
+                    color = ColorUtils.setAlphaComponent(style.accentHex.toInt(), combinedTextAlpha)
+                }
+                canvas.drawRoundRect(btnRect, btnH * 0.5f, btnH * 0.5f, btnBg)
+                canvas.drawRoundRect(btnRect, btnH * 0.5f, btnH * 0.5f, btnStroke)
+                val bl = btnRect.centerY() - (tagPaint.descent() + tagPaint.ascent()) * 0.5f
+                canvas.drawText(bottomTag, btnRect.centerX() - tw * 0.5f, bl, tagPaint)
+            }
+            canvas.restore()
+            return
+        }
+
+        // Caption & headline panel (below card on portrait/square, right side on landscape)
         val textAreaLeft: Float
         val textAreaTop: Float
         val textAreaWidth: Float
@@ -727,12 +982,12 @@ class ProductVideoRenderer(
 
         if (isPortrait) {
             textAreaLeft = w * 0.08f
-            textAreaTop = h * 0.665f + (1f - textEnter) * h * 0.035f
+            textAreaTop = (if (isHaulMode) cardRect.bottom + minDim * 0.038f else h * 0.665f) + (1f - textEnter) * h * 0.03f
             textAreaWidth = w * 0.84f
             alignment = Layout.Alignment.ALIGN_CENTER
         } else if (isSquare) {
             textAreaLeft = w * 0.08f
-            textAreaTop = h * 0.65f + (1f - textEnter) * h * 0.03f
+            textAreaTop = cardRect.bottom + minDim * 0.032f + (1f - textEnter) * h * 0.025f
             textAreaWidth = w * 0.84f
             alignment = Layout.Alignment.ALIGN_CENTER
         } else {
@@ -742,102 +997,197 @@ class ProductVideoRenderer(
             alignment = Layout.Alignment.ALIGN_NORMAL
         }
 
-        val combinedTextAlpha = (alpha * textEnter * 255f).toInt().coerceIn(0, 255)
         var cursorY = textAreaTop
 
-        // Headline
-        val headlineText = scene.headline.ifBlank { "Featured Product" }
-        val headlinePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = displayTypeface
-            textSize = if (isPortrait) minDim * 0.072f else if (isSquare) minDim * 0.068f else minDim * 0.074f
-            color = ColorUtils.setAlphaComponent(style.textHex.toInt(), combinedTextAlpha)
-        }
-        val headlineLayout = StaticLayout.Builder
-            .obtain(headlineText, 0, headlineText.length, headlinePaint, textAreaWidth.toInt().coerceAtLeast(10))
-            .setAlignment(alignment)
-            .setLineSpacing(4f, 1.04f)
-            .setMaxLines(3)
-            .build()
-        canvas.save()
-        canvas.translate(textAreaLeft, cursorY)
-        headlineLayout.draw(canvas)
-        canvas.restore()
-        cursorY += headlineLayout.height + minDim * 0.022f
-
-        // Subtitle
-        if (scene.subtitle.isNotBlank()) {
-            val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = bodyTypeface
-                textSize = if (isPortrait) minDim * 0.042f else minDim * 0.038f
-                val baseSub = if (style.isLight) Color.rgb(55, 65, 81) else Color.rgb(212, 220, 236)
-                color = ColorUtils.setAlphaComponent(baseSub, combinedTextAlpha)
+        // Headline (compact on portrait haul outro so the glossy CTA sticker pops like the reference video!)
+        if (!(isHaulMode && isPortrait && isLastScene && ctaText.isNotBlank())) {
+            val headlineText = scene.headline.ifBlank { "Featured Product" }
+            val headlinePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = displayTypeface
+                textSize = when {
+                    isHaulMode && isPortrait -> minDim * 0.062f
+                    isPortrait -> minDim * 0.072f
+                    isSquare -> minDim * 0.062f
+                    else -> minDim * 0.074f
+                }
+                color = ColorUtils.setAlphaComponent(style.textHex.toInt(), combinedTextAlpha)
             }
-            val subLayout = StaticLayout.Builder
-                .obtain(scene.subtitle, 0, scene.subtitle.length, subPaint, textAreaWidth.toInt().coerceAtLeast(10))
+            val headlineLayout = StaticLayout.Builder
+                .obtain(headlineText, 0, headlineText.length, headlinePaint, textAreaWidth.toInt().coerceAtLeast(10))
                 .setAlignment(alignment)
-                .setLineSpacing(4f, 1.12f)
-                .setMaxLines(3)
+                .setLineSpacing(4f, 1.04f)
+                .setMaxLines(2)
                 .build()
             canvas.save()
             canvas.translate(textAreaLeft, cursorY)
-            subLayout.draw(canvas)
+            headlineLayout.draw(canvas)
             canvas.restore()
-            cursorY += subLayout.height + minDim * 0.032f
+            cursorY += headlineLayout.height + minDim * 0.016f
+
+            if (scene.subtitle.isNotBlank()) {
+                val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    typeface = bodyTypeface
+                    textSize = if (isPortrait) minDim * 0.039f else minDim * 0.036f
+                    val baseSub = if (style.isLight) Color.rgb(66, 52, 48) else Color.rgb(212, 220, 236)
+                    color = ColorUtils.setAlphaComponent(baseSub, combinedTextAlpha)
+                }
+                val subLayout = StaticLayout.Builder
+                    .obtain(scene.subtitle, 0, scene.subtitle.length, subPaint, textAreaWidth.toInt().coerceAtLeast(10))
+                    .setAlignment(alignment)
+                    .setLineSpacing(4f, 1.12f)
+                    .setMaxLines(2)
+                    .build()
+                canvas.save()
+                canvas.translate(textAreaLeft, cursorY)
+                subLayout.draw(canvas)
+                canvas.restore()
+                cursorY += subLayout.height + minDim * 0.026f
+            }
         }
 
-        // Price offer + CTA pill on final scene (or price offer pill on penultimate/final)
+        // Price offer + Glossy Follow & Comment 'Link' CTA sticker on final scene
         if (isLastScene && (ctaText.isNotBlank() || priceOffer.isNotBlank())) {
-            val ctaPulse = 1f + 0.03f * sin(sceneProgress * PI.toFloat() * 4f)
-            if (priceOffer.isNotBlank()) {
-                val pricePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                    typeface = displayTypeface
-                    textSize = minDim * 0.048f
-                    color = ColorUtils.setAlphaComponent(style.accentHex.toInt(), combinedTextAlpha)
-                }
-                val pw = pricePaint.measureText(priceOffer)
-                val px = if (alignment == Layout.Alignment.ALIGN_CENTER) {
-                    textAreaLeft + (textAreaWidth - pw) * 0.5f
-                } else {
-                    textAreaLeft
-                }
-                canvas.drawText(priceOffer, px, cursorY + pricePaint.textSize, pricePaint)
-                cursorY += pricePaint.textSize + minDim * 0.035f
-            }
-
-            if (ctaText.isNotBlank()) {
+            val ctaPulse = 1f + 0.036f * sin(sceneProgress * PI.toFloat() * 4.5f)
+            if (isHaulMode && isPortrait && ctaText.isNotBlank()) {
+                // Reference-video glossy overlapping CTA sticker floating over bottom of the try-on shot
+                val stickerText = ctaText.trim()
                 val ctaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                     typeface = displayTypeface
-                    textSize = minDim * 0.044f
-                    color = ColorUtils.setAlphaComponent(
-                        if (style.isLight) Color.WHITE else Color.rgb(12, 16, 24),
-                        combinedTextAlpha
-                    )
+                    textSize = minDim * 0.052f
+                    color = ColorUtils.setAlphaComponent(Color.WHITE, combinedTextAlpha)
+                    setShadowLayer(6f, 0f, 3f, ColorUtils.setAlphaComponent(Color.BLACK, (combinedTextAlpha * 0.4f).toInt()))
                 }
-                val tw = ctaPaint.measureText(ctaText)
-                val padX = minDim * 0.075f
-                val padY = minDim * 0.028f
-                val btnW = min(textAreaWidth, tw + padX * 2f)
-                val btnH = ctaPaint.textSize + padY * 2f
-                val btnLeft = if (alignment == Layout.Alignment.ALIGN_CENTER) {
-                    textAreaLeft + (textAreaWidth - btnW) * 0.5f
-                } else {
-                    textAreaLeft
-                }
-                val btnRect = RectF(btnLeft, cursorY, btnLeft + btnW, cursorY + btnH)
+                val tw = ctaPaint.measureText(stickerText)
+                val padX = minDim * 0.07f
+                val padY = minDim * 0.034f
+                val stickerW = min(w * 0.88f, tw + padX * 2f)
+                val stickerH = ctaPaint.textSize + padY * 2f
+                val stickerTop = cardRect.bottom - stickerH * 0.62f
+                val stickerRect = RectF((w - stickerW) * 0.5f, stickerTop, (w + stickerW) * 0.5f, stickerTop + stickerH)
+
                 canvas.save()
-                canvas.scale(ctaPulse, ctaPulse, btnRect.centerX(), btnRect.centerY())
+                canvas.scale(ctaPulse, ctaPulse, stickerRect.centerX(), stickerRect.centerY())
+
+                // Outer white sticker glow border
+                val whiteBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = ColorUtils.setAlphaComponent(Color.WHITE, combinedTextAlpha)
+                }
+                val rimRect = RectF(stickerRect.left - 8f, stickerRect.top - 8f, stickerRect.right + 8f, stickerRect.bottom + 8f)
+                canvas.drawRoundRect(rimRect, rimRect.height() * 0.5f, rimRect.height() * 0.5f, whiteBorder)
+
+                // Vibrant gradient pill fill
                 val btnBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     shader = LinearGradient(
-                        btnRect.left, btnRect.top, btnRect.right, btnRect.bottom,
+                        stickerRect.left, stickerRect.top, stickerRect.right, stickerRect.bottom,
                         ColorUtils.setAlphaComponent(style.accentHex.toInt(), combinedTextAlpha),
                         ColorUtils.setAlphaComponent(style.secondaryHex.toInt(), combinedTextAlpha),
                         Shader.TileMode.CLAMP
                     )
                 }
-                canvas.drawRoundRect(btnRect, btnH * 0.5f, btnH * 0.5f, btnBg)
-                val bl = btnRect.centerY() - (ctaPaint.descent() + ctaPaint.ascent()) * 0.5f
-                canvas.drawText(ctaText, btnRect.centerX() - tw * 0.5f, bl, ctaPaint)
+                canvas.drawRoundRect(stickerRect, stickerH * 0.5f, stickerH * 0.5f, btnBg)
+
+                val bl = stickerRect.centerY() - (ctaPaint.descent() + ctaPaint.ascent()) * 0.5f
+                canvas.drawText(stickerText, stickerRect.centerX() - tw * 0.5f, bl, ctaPaint)
+
+                // Accent hearts on corners of the sticker
+                if (audience != TargetAudience.MEN) {
+                    val heartFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = ColorUtils.setAlphaComponent(Color.rgb(255, 74, 134), combinedTextAlpha)
+                    }
+                    val heartStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        this.style = Paint.Style.STROKE
+                        strokeWidth = 4f
+                        color = ColorUtils.setAlphaComponent(Color.WHITE, combinedTextAlpha)
+                    }
+                    val hlSize = minDim * 0.044f
+                    drawHeart(canvas, stickerRect.left + minDim * 0.02f, stickerRect.top + minDim * 0.004f, hlSize, heartFill)
+                    drawHeart(canvas, stickerRect.left + minDim * 0.02f, stickerRect.top + minDim * 0.004f, hlSize, heartStroke)
+                    val hrSize = minDim * 0.036f
+                    drawHeart(canvas, stickerRect.right - minDim * 0.02f, stickerRect.bottom - minDim * 0.01f, hrSize, heartFill)
+                    drawHeart(canvas, stickerRect.right - minDim * 0.02f, stickerRect.bottom - minDim * 0.01f, hrSize, heartStroke)
+                }
                 canvas.restore()
+
+                // Price & subtitle cleanly below sticker
+                var belowY = stickerRect.bottom + minDim * 0.055f
+                if (priceOffer.isNotBlank()) {
+                    val pricePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                        typeface = displayTypeface
+                        textSize = minDim * 0.052f
+                        color = ColorUtils.setAlphaComponent(style.accentHex.toInt(), combinedTextAlpha)
+                    }
+                    val pw = pricePaint.measureText(priceOffer)
+                    canvas.drawText(priceOffer, (w - pw) * 0.5f, belowY + pricePaint.textSize * 0.7f, pricePaint)
+                    belowY += pricePaint.textSize + minDim * 0.022f
+                }
+                if (scene.headline.isNotBlank()) {
+                    val hPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                        typeface = bodyTypeface
+                        textSize = minDim * 0.040f
+                        color = ColorUtils.setAlphaComponent(style.textHex.toInt(), combinedTextAlpha)
+                    }
+                    val hLayout = StaticLayout.Builder
+                        .obtain(scene.headline, 0, scene.headline.length, hPaint, (w * 0.84f).toInt().coerceAtLeast(10))
+                        .setAlignment(Layout.Alignment.ALIGN_CENTER)
+                        .setMaxLines(2)
+                        .build()
+                    canvas.save()
+                    canvas.translate(w * 0.08f, belowY)
+                    hLayout.draw(canvas)
+                    canvas.restore()
+                }
+            } else {
+                if (priceOffer.isNotBlank()) {
+                    val pricePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                        typeface = displayTypeface
+                        textSize = minDim * 0.048f
+                        color = ColorUtils.setAlphaComponent(style.accentHex.toInt(), combinedTextAlpha)
+                    }
+                    val pw = pricePaint.measureText(priceOffer)
+                    val px = if (alignment == Layout.Alignment.ALIGN_CENTER) {
+                        textAreaLeft + (textAreaWidth - pw) * 0.5f
+                    } else {
+                        textAreaLeft
+                    }
+                    canvas.drawText(priceOffer, px, cursorY + pricePaint.textSize, pricePaint)
+                    cursorY += pricePaint.textSize + minDim * 0.035f
+                }
+
+                if (ctaText.isNotBlank()) {
+                    val ctaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                        typeface = displayTypeface
+                        textSize = minDim * 0.044f
+                        color = ColorUtils.setAlphaComponent(
+                            if (style.isLight) Color.WHITE else Color.rgb(12, 16, 24),
+                            combinedTextAlpha
+                        )
+                    }
+                    val tw = ctaPaint.measureText(ctaText)
+                    val padX = minDim * 0.075f
+                    val padY = minDim * 0.028f
+                    val btnW = min(textAreaWidth, tw + padX * 2f)
+                    val btnH = ctaPaint.textSize + padY * 2f
+                    val btnLeft = if (alignment == Layout.Alignment.ALIGN_CENTER) {
+                        textAreaLeft + (textAreaWidth - btnW) * 0.5f
+                    } else {
+                        textAreaLeft
+                    }
+                    val btnRect = RectF(btnLeft, cursorY, btnLeft + btnW, cursorY + btnH)
+                    canvas.save()
+                    canvas.scale(ctaPulse, ctaPulse, btnRect.centerX(), btnRect.centerY())
+                    val btnBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        shader = LinearGradient(
+                            btnRect.left, btnRect.top, btnRect.right, btnRect.bottom,
+                            ColorUtils.setAlphaComponent(style.accentHex.toInt(), combinedTextAlpha),
+                            ColorUtils.setAlphaComponent(style.secondaryHex.toInt(), combinedTextAlpha),
+                            Shader.TileMode.CLAMP
+                        )
+                    }
+                    canvas.drawRoundRect(btnRect, btnH * 0.5f, btnH * 0.5f, btnBg)
+                    val bl = btnRect.centerY() - (ctaPaint.descent() + ctaPaint.ascent()) * 0.5f
+                    canvas.drawText(ctaText, btnRect.centerX() - tw * 0.5f, bl, ctaPaint)
+                    canvas.restore()
+                }
             }
         } else if (window.index == totalScenes - 2 && priceOffer.isNotBlank()) {
             val tagPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
