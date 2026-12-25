@@ -10,6 +10,7 @@ import com.example.ai.StoryboardAiService
 import com.example.ai.VoiceoverAiService
 import com.example.data.MotionType
 import com.example.data.MusicMood
+import com.example.data.ProductKind
 import com.example.data.ProjectRepository
 import com.example.data.SceneVisualRole
 import com.example.data.ScriptLanguage
@@ -88,6 +89,8 @@ data class StudioDraft(
     val language: ScriptLanguage = ScriptLanguage.AUTO,
     val audience: TargetAudience = TargetAudience.AUTO,
     val detectedAudience: TargetAudience? = null,
+    val productKind: ProductKind = ProductKind.AUTO,
+    val detectedProductKind: ProductKind? = null,
     val voicePersona: VoicePersona = VoicePersona.AUTO,
     val voiceoverEnabled: Boolean = true,
     val template: VideoTemplate = VideoTemplate.HAUL_REVIEW,
@@ -104,6 +107,12 @@ data class StudioDraft(
             audience != TargetAudience.AUTO -> audience
             detectedAudience != null && detectedAudience != TargetAudience.AUTO -> detectedAudience
             else -> TargetAudience.UNISEX_PRODUCT
+        }
+    val resolvedProductKind: ProductKind
+        get() = when {
+            productKind != ProductKind.AUTO -> productKind
+            detectedProductKind != null && detectedProductKind != ProductKind.AUTO -> detectedProductKind
+            else -> ProductKind.DRESS_GARMENT
         }
     val activeVoiceIsMale: Boolean
         get() = voicePersona.isMaleFor(resolvedAudience)
@@ -282,6 +291,15 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateProductKind(kind: ProductKind) {
+        _draft.update { current ->
+            current.copy(
+                productKind = kind,
+                detectedProductKind = if (kind == ProductKind.AUTO) current.detectedProductKind else kind
+            )
+        }
+    }
+
     fun updateVoiceoverEnabled(enabled: Boolean) {
         _draft.update { it.copy(voiceoverEnabled = enabled) }
     }
@@ -363,6 +381,8 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
             language = project.language,
             audience = project.audience,
             detectedAudience = project.audience.takeIf { it != TargetAudience.AUTO },
+            productKind = project.productKind,
+            detectedProductKind = project.productKind.takeIf { it != ProductKind.AUTO },
             voicePersona = project.voicePersona,
             voiceoverEnabled = project.voiceoverEnabled,
             template = project.template,
@@ -455,12 +475,15 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                     language = current.language,
                     productBitmaps = bitmaps,
                     audience = current.audience,
+                    productKind = current.productKind,
                     template = current.template
                 )
 
                 _draft.update { prev ->
                     val detected = storyboard.detectedAudience.takeIf { it != TargetAudience.AUTO }
                         ?: prev.resolvedAudience
+                    val detectedKind = storyboard.detectedProductKind.takeIf { it != ProductKind.AUTO }
+                        ?: prev.resolvedProductKind
                     val suggestedStyle = if (prev.audience == TargetAudience.AUTO && prev.template == VideoTemplate.HAUL_REVIEW) {
                         if (detected == TargetAudience.MEN) VideoStyle.MENS_EDITORIAL else VideoStyle.BOUTIQUE_HAUL
                     } else {
@@ -469,6 +492,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                     prev.copy(
                         title = storyboard.title,
                         detectedAudience = detected,
+                        detectedProductKind = detectedKind,
                         style = suggestedStyle,
                         scenes = storyboard.scenes
                     )
@@ -484,7 +508,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 } else {
                     val voiceTag = _draft.value.activeVoiceLabel
-                    _messages.tryEmit("AI storyboard ready • ${_draft.value.resolvedAudience.shortLabel} • $voiceTag!")
+                    _messages.tryEmit("Ready • ${_draft.value.resolvedAudience.shortLabel} • ${_draft.value.resolvedProductKind.shortLabel} • $voiceTag!")
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI storyboard timed out", e)
@@ -526,6 +550,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                     productName = current.productName,
                     userDetails = listOf(current.userPrompt, scene.headline).filter { it.isNotBlank() }.joinToString(" • "),
                     audience = current.resolvedAudience,
+                    productKind = current.resolvedProductKind,
                     role = scene.visualRole,
                     aspectRatio = current.aspectRatio
                 )
@@ -595,6 +620,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                             productName = current.productName,
                             userDetails = listOf(current.userPrompt, scene.headline).filter { it.isNotBlank() }.joinToString(" • "),
                             audience = current.resolvedAudience,
+                            productKind = current.resolvedProductKind,
                             role = scene.visualRole,
                             aspectRatio = current.aspectRatio
                         )
@@ -801,6 +827,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                     musicVolume = current.musicVolume,
                     language = current.language,
                     audience = current.resolvedAudience,
+                    productKind = current.resolvedProductKind,
                     voicePersona = current.voicePersona,
                     voiceoverEnabled = current.voiceoverEnabled,
                     template = current.template,
@@ -814,6 +841,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 val savedProject = projectToRender.copy(
+                    targetDurationSec = result.actualDurationSec,
                     videoPath = result.videoFile.absolutePath,
                     thumbnailPath = result.thumbnailFile.absolutePath
                 )
@@ -826,7 +854,7 @@ class AdClipViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 }
                 _renderState.value = RenderState.Completed(savedProject)
-                _messages.tryEmit("Your ${savedProject.totalSceneDurationSec}s MP4 video is ready!")
+                _messages.tryEmit("Your full-screen ${result.actualDurationSec}s MP4 video is ready!")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

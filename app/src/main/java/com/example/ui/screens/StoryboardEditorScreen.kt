@@ -310,7 +310,7 @@ fun StoryboardEditorScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${draft.resolvedAudience.shortLabel} • ${draft.activeVoiceLabel} • ${draft.scenes.size} scenes (${draft.totalSceneDurationSec}s)",
+                            text = "${draft.resolvedAudience.shortLabel} • ${draft.resolvedProductKind.shortLabel} • ${draft.activeVoiceLabel} • ${draft.scenes.size} scenes",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -339,7 +339,7 @@ fun StoryboardEditorScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .aspectRatio(16f / 10f)
+                                .aspectRatio(4f / 3.8f)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(
                                     Brush.verticalGradient(
@@ -778,12 +778,12 @@ fun StoryboardEditorScreen(
                             Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AmberGold, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "AI ${draft.resolvedAudience.shortLabel} Haul & Mirror Try-On Frames",
+                                text = "AI Human Demo Frames (${draft.resolvedProductKind.shortLabel})",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                             )
                         }
                         Text(
-                            text = "Optional: creates realistic unboxing, hand-held showcase & mirror try-on photos matching your exact dress/product. Works best with Firebase Blaze enabled; you can also render directly with your uploaded photos!",
+                            text = "Optional: generates realistic human wearing/using frames for Dresses, Shoes (on feet), Electronics/Gadgets & Accessories. Requires Firebase Blaze billing; full-screen video & voiceover also work directly with your uploaded photos!",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -832,7 +832,7 @@ fun StoryboardEditorScreen(
                             } else {
                                 Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("Generate AI Haul Try-On Frames")
+                                Text("Generate AI Human Demo Frames")
                             }
                         }
                     }
@@ -1063,7 +1063,7 @@ fun StoryboardEditorScreen(
                         Icon(Icons.Default.MovieCreation, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Render ${draft.totalSceneDurationSec}s MP4 Video",
+                            text = "Render Full-Screen MP4",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = Color.White
                         )
@@ -1194,7 +1194,7 @@ fun StoryboardEditorScreen(
                 },
                 title = { Text("Video Ready!") },
                 text = {
-                    Text("Your ${renderState.project.totalSceneDurationSec}-second MP4 promo video has been rendered and saved to your Library.")
+                    Text("Your ${renderState.project.targetDurationSec}-second full-screen MP4 video (synced with voiceover) has been saved to your Library.")
                 },
                 confirmButton = {
                     Button(

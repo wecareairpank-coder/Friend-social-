@@ -226,6 +226,7 @@ private fun AdClipStudioApp(
                             onAddPhotos = viewModel::addProductPhotos,
                             onRemovePhoto = viewModel::removePhotoAt,
                             onAudienceChange = viewModel::updateAudience,
+                            onProductKindChange = viewModel::updateProductKind,
                             onVoicePersonaChange = viewModel::updateVoicePersona,
                             onVoiceoverEnabledChange = viewModel::updateVoiceoverEnabled,
                             onTemplateChange = viewModel::updateTemplate,

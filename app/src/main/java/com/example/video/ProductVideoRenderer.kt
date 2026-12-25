@@ -56,7 +56,8 @@ private const val TRANSITION_SEC = 0.45f
 
 data class RenderResult(
     val videoFile: File,
-    val thumbnailFile: File
+    val thumbnailFile: File,
+    val actualDurationSec: Int
 )
 
 data class RenderProgressUpdate(
@@ -294,6 +295,10 @@ class ProductVideoRenderer(
 
             val videoBufferInfo = MediaCodec.BufferInfo()
             val audioBufferInfo = MediaCodec.BufferInfo()
+            val frameDurationUs = 1_000_000L / FRAME_RATE
+            var videoOutputFrameCount = 0L
+            var lastVideoPtsUs = -1L
+            var lastAudioPtsUs = -1L
             var audioSampleOffset = 0
             var audioInputDone = audioEncoder == null
             var audioOutputDone = audioEncoder == null
@@ -311,11 +316,14 @@ class ProductVideoRenderer(
             fun drainVideoEncoder(endOfStream: Boolean) {
                 val enc = videoEncoder ?: return
                 if (endOfStream) enc.signalEndOfInputStream()
+                var eosTries = 0
                 while (true) {
                     val outIndex = enc.dequeueOutputBuffer(videoBufferInfo, if (endOfStream) 10_000L else 0L)
                     when {
                         outIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!endOfStream) break
+                            eosTries++
+                            if (eosTries > 120) break
                         }
                         outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             if (videoTrackIndex < 0) {
@@ -329,6 +337,13 @@ class ProductVideoRenderer(
                                 (videoBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
                                 muxerStarted
                             ) {
+                                // CRITICAL FIX: inputSurface.lockCanvas stamps wall-clock uptimeUs (e.g. 12:58:32)!
+                                // Rewrite PTS explicitly starting from 0 us so MP4 duration & voiceover sync are exact.
+                                val fixedPtsUs = maxOf(lastVideoPtsUs + 1L, videoOutputFrameCount * frameDurationUs)
+                                videoBufferInfo.presentationTimeUs = fixedPtsUs
+                                lastVideoPtsUs = fixedPtsUs
+                                videoOutputFrameCount++
+
                                 encodedData.position(videoBufferInfo.offset)
                                 encodedData.limit(videoBufferInfo.offset + videoBufferInfo.size)
                                 muxer!!.writeSampleData(videoTrackIndex, encodedData, videoBufferInfo)
@@ -342,12 +357,15 @@ class ProductVideoRenderer(
                 }
             }
 
-            fun pumpAudio(endOfStream: Boolean) {
+            fun pumpAudio(endOfStream: Boolean, targetSampleLimit: Int = pcmSamples.size) {
                 val enc = audioEncoder ?: return
                 if (audioOutputDone) return
+                val feedCap = if (endOfStream) pcmSamples.size else min(pcmSamples.size, targetSampleLimit)
 
-                // Queue PCM input chunks
+                // Queue PCM input chunks in lockstep with video timeline
                 while (!audioInputDone) {
+                    val remainingToCap = feedCap - audioSampleOffset
+                    if (remainingToCap <= 0 && !endOfStream) break
                     val inIdx = enc.dequeueInputBuffer(0L)
                     if (inIdx < 0) break
                     val inBuf = enc.getInputBuffer(inIdx) ?: break
@@ -359,7 +377,8 @@ class ProductVideoRenderer(
                         audioInputDone = true
                         break
                     } else {
-                        val maxSamples = min(remainingSamples, inBuf.capacity() / 2)
+                        val maxSamples = min(min(remainingSamples, inBuf.capacity() / 2), if (endOfStream) remainingSamples else remainingToCap)
+                        if (maxSamples <= 0) break
                         val ptsUs = (audioSampleOffset.toLong() * 1_000_000L) / BackgroundMusicSynth.SAMPLE_RATE
                         for (k in 0 until maxSamples) {
                             val s = pcmSamples[audioSampleOffset + k].toInt()
@@ -369,18 +388,17 @@ class ProductVideoRenderer(
                         enc.queueInputBuffer(inIdx, 0, maxSamples * 2, ptsUs, 0)
                         audioSampleOffset += maxSamples
                     }
-                    if (!endOfStream && audioSampleOffset > BackgroundMusicSynth.SAMPLE_RATE * 2) {
-                        // Throttle feeding ahead during frame loop so muxer tracks stay balanced
-                        break
-                    }
                 }
 
-                // Drain AAC output
+                // Drain AAC output with strictly monotonic PTS starting from 0 us
+                var eosTries = 0
                 while (true) {
                     val outIdx = enc.dequeueOutputBuffer(audioBufferInfo, if (endOfStream) 10_000L else 0L)
                     when {
                         outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                             if (!endOfStream || audioOutputDone) break
+                            eosTries++
+                            if (eosTries > 120) break
                         }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             if (audioTrackIndex < 0) {
@@ -394,6 +412,10 @@ class ProductVideoRenderer(
                                 (audioBufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
                                 muxerStarted
                             ) {
+                                val fixedAudioPts = maxOf(lastAudioPtsUs + 1L, audioBufferInfo.presentationTimeUs.coerceAtLeast(0L))
+                                audioBufferInfo.presentationTimeUs = fixedAudioPts
+                                lastAudioPtsUs = fixedAudioPts
+
                                 encoded.position(audioBufferInfo.offset)
                                 encoded.limit(audioBufferInfo.offset + audioBufferInfo.size)
                                 muxer!!.writeSampleData(audioTrackIndex, encoded, audioBufferInfo)
@@ -408,11 +430,12 @@ class ProductVideoRenderer(
                 }
             }
 
-            // Ensure audio format header is discovered before starting heavy video render loop
+            // Ensure audio format header is discovered before starting video render loop
             if (expectAudio) {
+                val initLimit = BackgroundMusicSynth.SAMPLE_RATE / 2
                 var warmup = 0
                 while (audioTrackIndex < 0 && warmup < 40) {
-                    pumpAudio(endOfStream = false)
+                    pumpAudio(endOfStream = false, targetSampleLimit = initLimit)
                     warmup++
                 }
             }
@@ -449,15 +472,16 @@ class ProductVideoRenderer(
                 }
 
                 drainVideoEncoder(endOfStream = false)
-                if (expectAudio && frameIdx % 4 == 0) {
-                    pumpAudio(endOfStream = false)
+                if (expectAudio) {
+                    val targetSample = (((frameIdx + 1).toFloat() / FRAME_RATE + 0.35f) * BackgroundMusicSynth.SAMPLE_RATE).toInt()
+                    pumpAudio(endOfStream = false, targetSampleLimit = targetSample)
                 }
 
                 if (frameIdx % 6 == 0 || frameIdx == totalFrames - 1) {
                     val frac = 0.10f + 0.85f * ((frameIdx + 1).toFloat() / totalFrames)
                     onProgress(
                         RenderProgressUpdate(
-                            phase = "Rendering Scene ${activeWindow.index + 1}/${windows.size} • Encoding MP4…",
+                            phase = "Rendering Scene ${activeWindow.index + 1}/${windows.size} • Full-Screen MP4…",
                             fraction = frac.coerceIn(0f, 0.96f),
                             sceneIndex = activeWindow.index,
                             totalScenes = windows.size
@@ -466,14 +490,19 @@ class ProductVideoRenderer(
                 }
             }
 
-            onProgress(RenderProgressUpdate("Finalizing MP4 video & audio…", 0.97f, windows.size - 1, windows.size))
+            onProgress(RenderProgressUpdate("Finalizing MP4 video & voiceover sync…", 0.97f, windows.size - 1, windows.size))
             drainVideoEncoder(endOfStream = true)
             if (expectAudio) {
-                pumpAudio(endOfStream = true)
+                pumpAudio(endOfStream = true, targetSampleLimit = pcmSamples.size)
             }
 
             inputSurface.release()
-            RenderResult(videoFile = outputFile, thumbnailFile = thumbFile)
+            val actualSec = ((videoOutputFrameCount.toFloat() / FRAME_RATE).coerceAtLeast(1f)).toInt()
+            RenderResult(
+                videoFile = outputFile,
+                thumbnailFile = thumbFile,
+                actualDurationSec = actualSec
+            )
         } catch (e: Exception) {
             runCatching { outputFile.delete() }
             runCatching { thumbFile.delete() }
@@ -782,128 +811,83 @@ class ProductVideoRenderer(
             canvas.rotate(swayAngle, w * 0.5f, h * 0.42f)
         }
 
-        // Compute product / dress showcase frame rectangle
-        val cardRect = when {
-            isHaulMode && isPortrait && isTryOnOrOutro ->
-                RectF(w * 0.06f, h * 0.095f, w * 0.94f, h * 0.77f)
-            isHaulMode && isPortrait && isUnboxingIntro ->
-                RectF(w * 0.07f, h * 0.215f, w * 0.93f, h * 0.785f)
-            isHaulMode && isPortrait ->
-                RectF(w * 0.07f, h * 0.115f, w * 0.93f, h * 0.725f)
-            isPortrait ->
-                RectF(w * 0.08f, h * 0.12f, w * 0.92f, h * 0.62f)
-            isSquare ->
-                RectF(w * 0.11f, h * 0.11f, w * 0.89f, h * 0.63f)
-            else ->
-                RectF(w * 0.06f, h * 0.12f, w * 0.54f, h * 0.86f)
-        }
-        val cornerRadius = minDim * (if (isHaulMode) 0.048f else 0.055f)
+        // Full-Screen Edge-to-Edge Reels Canvas (product / dress / human try-on fills the ENTIRE screen!)
+        val safeAlpha = alpha.coerceIn(0f, 1f)
+        val isFullBleedPortrait = isPortrait || isSquare
+        val cardRect = RectF(0f, 0f, w, h)
+        val badgeSafeTop = h * 0.072f
 
-        // Soft studio drop shadow behind card
-        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = ColorUtils.setAlphaComponent(Color.BLACK, (alpha * (if (style.isLight) 42 else 115)).toInt())
-        }
-        val shadowRect = RectF(
-            cardRect.left + 6f,
-            cardRect.top + 16f,
-            cardRect.right + 6f,
-            cardRect.bottom + 22f
-        )
-        canvas.drawRoundRect(shadowRect, cornerRadius, cornerRadius, shadowPaint)
-
-        // White boutique polaroid mat backing in light haul mode
-        if (isHaulMode && style.isLight) {
-            val matPad = minDim * 0.015f
-            val matRect = RectF(cardRect.left - matPad, cardRect.top - matPad, cardRect.right + matPad, cardRect.bottom + matPad)
-            val matPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = ColorUtils.setAlphaComponent(Color.WHITE, (alpha * 242f).toInt())
-            }
-            canvas.drawRoundRect(matRect, cornerRadius + matPad * 0.6f, cornerRadius + matPad * 0.6f, matPaint)
-        }
-
-        // Card fill backdrop
-        val cardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = ColorUtils.setAlphaComponent(style.cardHex.toInt(), (alpha * 255f).toInt())
-        }
-        canvas.drawRoundRect(cardRect, cornerRadius, cornerRadius, cardBgPaint)
-
-        // Clip and draw product / outfit photo with smooth Ken Burns / shake / smooth glide motion
-        canvas.save()
-        val clipPath = Path().apply {
-            addRoundRect(cardRect, cornerRadius, cornerRadius, Path.Direction.CW)
-        }
-        canvas.clipPath(clipPath)
-
+        // Compute dynamic motion parameters (extra scale margin during shake so edges never show!)
         val eased = easeInOutSine(sceneProgress)
         val motionScale: Float
         val panX: Float
         val panY: Float
         val maxPanX = cardRect.width() * 0.042f
-        val maxPanY = cardRect.height() * 0.036f
+        val maxPanY = cardRect.height() * 0.032f
         when (scene.motion) {
             MotionType.PIN_POINT -> {
-                motionScale = 1.03f + 0.14f * eased
+                motionScale = 1.05f + 0.14f * eased
                 panX = maxPanX * 0.35f * (eased - 0.5f)
                 panY = -maxPanY * 0.25f * eased
             }
             MotionType.SHAKE_REVEAL -> {
                 val pop = easeOutBack((sceneProgress * 3.5f).coerceIn(0f, 1f))
-                motionScale = 1.02f + 0.07f * pop + 0.04f * eased
+                motionScale = 1.11f + 0.05f * pop + 0.04f * eased
                 panX = 0f; panY = 0f
             }
             MotionType.SMOOTH_GLIDE -> {
-                motionScale = 1.05f + 0.09f * eased
+                motionScale = 1.08f + 0.09f * eased
                 panX = maxPanX * (-0.65f + 1.3f * eased)
                 panY = maxPanY * (0.45f - 0.9f * eased)
             }
             MotionType.TRY_ON_ZOOM -> {
-                motionScale = 1.01f + 0.16f * eased
+                motionScale = 1.04f + 0.14f * eased
                 panX = 0f
-                panY = -maxPanY * 0.3f * eased
+                panY = -maxPanY * 0.25f * eased
             }
             MotionType.ZOOM_IN -> {
-                motionScale = 1.0f + 0.11f * eased
+                motionScale = 1.03f + 0.12f * eased
                 panX = 0f; panY = 0f
             }
             MotionType.ZOOM_OUT -> {
-                motionScale = 1.12f - 0.11f * eased
+                motionScale = 1.15f - 0.11f * eased
                 panX = 0f; panY = 0f
             }
             MotionType.PAN_LEFT -> {
-                motionScale = 1.10f
+                motionScale = 1.12f
                 panX = maxPanX * (1f - 2f * eased)
                 panY = 0f
             }
             MotionType.PAN_RIGHT -> {
-                motionScale = 1.10f
+                motionScale = 1.12f
                 panX = maxPanX * (-1f + 2f * eased)
                 panY = 0f
             }
             MotionType.FLOAT_UP -> {
-                motionScale = 1.08f
+                motionScale = 1.10f
                 panX = 0f
                 panY = maxPanY * (1f - 2f * eased)
             }
             MotionType.KEN_BURNS -> {
-                motionScale = 1.02f + 0.11f * eased
+                motionScale = 1.05f + 0.11f * eased
                 panX = maxPanX * (eased - 0.5f)
                 panY = maxPanY * (0.5f - eased)
             }
         }
 
-        // Aspect-fill (center-crop, slightly upper-biased for try-on portraits so faces stay centered)
+        // Full-bleed aspect-fill (center-crop, slightly upper-biased for portraits so faces stay centered)
         val baseScale = maxOf(cardRect.width() / photo.width.toFloat(), cardRect.height() / photo.height.toFloat())
         val drawW = photo.width * baseScale * motionScale
         val drawH = photo.height * baseScale * motionScale
         val drawLeft = cardRect.centerX() - drawW * 0.5f + panX
-        val verticalBias = if (isTryOnOrOutro) 0.34f else 0.5f
+        val verticalBias = if (isTryOnOrOutro) 0.26f else 0.42f
         val drawTop = cardRect.top + (cardRect.height() - drawH) * verticalBias + panY
         val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            this.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
+            this.alpha = (safeAlpha * 255f).toInt().coerceIn(0, 255)
         }
         canvas.drawBitmap(photo, null, RectF(drawLeft, drawTop, drawLeft + drawW, drawTop + drawH), imgPaint)
 
-        // Smooth Silk Specular Light Sheen Sweep (highlights smooth fabric / glossy finish!)
+        // Smooth Silk Specular Light Sheen Sweep (highlights smooth fabric / leather / glossy finish!)
         if (scene.motion == MotionType.SMOOTH_GLIDE || scene.motion == MotionType.TRY_ON_ZOOM) {
             val sweepPos = -0.4f + 1.8f * ((sceneProgress * 1.15f) % 1f)
             val sheenX = cardRect.left + cardRect.width() * sweepPos
@@ -913,7 +897,7 @@ class ProductVideoRenderer(
                     sheenX - sheenW, cardRect.top, sheenX + sheenW, cardRect.bottom,
                     intArrayOf(
                         Color.TRANSPARENT,
-                        ColorUtils.setAlphaComponent(Color.WHITE, (alpha * (if (scene.motion == MotionType.SMOOTH_GLIDE) 92f else 54f)).toInt()),
+                        ColorUtils.setAlphaComponent(Color.WHITE, (safeAlpha * (if (scene.motion == MotionType.SMOOTH_GLIDE) 78f else 44f)).toInt().coerceIn(0, 255)),
                         Color.TRANSPARENT
                     ),
                     floatArrayOf(0f, 0.5f, 1f),
@@ -923,37 +907,67 @@ class ProductVideoRenderer(
             canvas.drawRect(cardRect, sheenPaint)
         }
 
-        // Subtle mirror-corner gleam for Wear / Fit Look spotlight scenes
+        // Top subtle readability scrim (keeps progress bar, header & Advisor pill super crisp)
+        val topScrimH = if (isUnboxingIntro && isFullBleedPortrait) h * 0.30f else h * 0.16f
+        val topScrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, 0f, topScrimH,
+                ColorUtils.setAlphaComponent(Color.BLACK, (safeAlpha * (if (isUnboxingIntro && isFullBleedPortrait) 155f else 110f)).toInt().coerceIn(0, 255)),
+                Color.TRANSPARENT,
+                Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, w, topScrimH, topScrim)
+
+        // Bottom cinema gradient scrim so captions, price & CTA button always pop clearly over full-screen video
+        val bottomScrimStart = if (isFullBleedPortrait) h * 0.56f else 0f
+        val bottomScrim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = if (isFullBleedPortrait) {
+                LinearGradient(
+                    0f, bottomScrimStart, 0f, h,
+                    intArrayOf(
+                        Color.TRANSPARENT,
+                        ColorUtils.setAlphaComponent(Color.BLACK, (safeAlpha * 145f).toInt().coerceIn(0, 255)),
+                        ColorUtils.setAlphaComponent(Color.BLACK, (safeAlpha * 220f).toInt().coerceIn(0, 255))
+                    ),
+                    floatArrayOf(0f, 0.48f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            } else {
+                LinearGradient(
+                    w * 0.40f, 0f, w, 0f,
+                    intArrayOf(
+                        Color.TRANSPARENT,
+                        ColorUtils.setAlphaComponent(Color.BLACK, (safeAlpha * 175f).toInt().coerceIn(0, 255)),
+                        ColorUtils.setAlphaComponent(Color.BLACK, (safeAlpha * 225f).toInt().coerceIn(0, 255))
+                    ),
+                    floatArrayOf(0f, 0.42f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+            }
+        }
+        canvas.drawRect(if (isFullBleedPortrait) 0f else w * 0.40f, bottomScrimStart, w, h, bottomScrim)
+
+        // Subtle glowing full-screen border hint on Wear / Fit spotlight scenes
         if (scene.motion == MotionType.TRY_ON_ZOOM) {
             val frameGlow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 this.style = Paint.Style.STROKE
-                strokeWidth = maxOf(4f, minDim * 0.009f)
+                strokeWidth = maxOf(4f, minDim * 0.008f)
                 shader = LinearGradient(
-                    cardRect.left, cardRect.top, cardRect.right, cardRect.bottom,
-                    ColorUtils.setAlphaComponent(Color.WHITE, (alpha * 190f).toInt()),
-                    ColorUtils.setAlphaComponent(style.accentHex.toInt(), (alpha * 170f).toInt()),
+                    0f, 0f, w, h,
+                    ColorUtils.setAlphaComponent(Color.WHITE, (safeAlpha * 130f).toInt().coerceIn(0, 255)),
+                    ColorUtils.setAlphaComponent(style.accentHex.toInt(), (safeAlpha * 135f).toInt().coerceIn(0, 255)),
                     Shader.TileMode.CLAMP
                 )
             }
             val inset = minDim * 0.022f
             canvas.drawRoundRect(
-                RectF(cardRect.left + inset, cardRect.top + inset, cardRect.right - inset, cardRect.bottom - inset),
-                cornerRadius * 0.7f, cornerRadius * 0.7f, frameGlow
+                RectF(inset, inset, w - inset, h - inset),
+                minDim * 0.04f, minDim * 0.04f, frameGlow
             )
         }
 
-        // Subtle inner bottom vignette inside photo card for polish
-        val vigPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            shader = LinearGradient(
-                0f, cardRect.bottom - cardRect.height() * 0.34f, 0f, cardRect.bottom,
-                Color.TRANSPARENT,
-                ColorUtils.setAlphaComponent(Color.BLACK, (alpha * (if (isHaulMode) 96f else 85f)).toInt()),
-                Shader.TileMode.CLAMP
-            )
-        }
-        canvas.drawRect(cardRect, vigPaint)
-
-        // Animated Callout Pin Pointer directly on the dress / product!
+        // Animated Callout Pin Pointer directly over the full-screen dress / shoe / gadget!
         if (scene.motion == MotionType.PIN_POINT) {
             val pinText = scene.pinLabel.ifBlank { scene.badge.ifBlank { "Check This Detail" } }
             drawAnimatedPinCallout(
@@ -963,63 +977,50 @@ class ProductVideoRenderer(
                 timeSec = timeSec,
                 label = pinText,
                 style = style,
-                alpha = alpha,
+                alpha = safeAlpha,
                 minDim = minDim
             )
         }
 
-        // Live Presenter Advisor Pill with Animated Equalizer Bars (top-right inside card)
+        // Live Presenter Advisor Pill with Animated Equalizer Bars (safe top-right below Story bar)
         if (advisorLabel.isNotBlank()) {
             drawAdvisorEqualizerBadge(
                 canvas = canvas,
-                cardRect = cardRect,
+                cardRect = RectF(0f, badgeSafeTop, w, h),
                 label = advisorLabel,
                 timeSec = timeSec,
                 style = style,
-                alpha = alpha,
+                alpha = safeAlpha,
                 minDim = minDim
             )
         }
 
-        canvas.restore()
-
-        // Crisp accent rim stroke around product card
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.style = Paint.Style.STROKE
-            strokeWidth = maxOf(2f, minDim * 0.0045f)
-            color = ColorUtils.setAlphaComponent(
-                if (isHaulMode && style.isLight) Color.WHITE else style.accentHex.toInt(),
-                (alpha * (if (isHaulMode && style.isLight) 230f else 165f)).toInt()
-            )
-        }
-        canvas.drawRoundRect(cardRect, cornerRadius, cornerRadius, borderPaint)
-
-        // Badge pill overlapping top-left corner of pedestal card (skip when unboxing header dominates top)
+        // Badge pill at top-left below Story bar (skip when unboxing header dominates top)
         if (scene.badge.isNotBlank() && !(isUnboxingIntro && isPortrait)) {
             val badgePop = easeOutBack((sceneProgress * 4.5f).coerceIn(0f, 1f))
             val badgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 typeface = displayTypeface
                 textSize = minDim * 0.035f
                 color = if (style.isLight) Color.WHITE else Color.rgb(12, 16, 24)
-                this.alpha = (alpha * 255f).toInt()
+                this.alpha = (safeAlpha * 255f).toInt().coerceIn(0, 255)
             }
             val label = scene.badge.uppercase()
             val textW = badgeTextPaint.measureText(label)
-            val padH = minDim * 0.038f
-            val padV = minDim * 0.018f
+            val padH = minDim * 0.036f
+            val padV = minDim * 0.017f
             val bRect = RectF(
-                cardRect.left + minDim * 0.032f,
-                cardRect.top + minDim * 0.032f,
-                cardRect.left + minDim * 0.032f + textW + padH * 2f,
-                cardRect.top + minDim * 0.032f + badgeTextPaint.textSize + padV * 2f
+                w * 0.055f,
+                badgeSafeTop + minDim * 0.024f,
+                w * 0.055f + textW + padH * 2f,
+                badgeSafeTop + minDim * 0.024f + badgeTextPaint.textSize + padV * 2f
             )
             canvas.save()
             canvas.scale(badgePop, badgePop, bRect.centerX(), bRect.centerY())
             val bBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
                     bRect.left, bRect.top, bRect.right, bRect.bottom,
-                    ColorUtils.setAlphaComponent(style.accentHex.toInt(), (alpha * 255f).toInt()),
-                    ColorUtils.setAlphaComponent(style.secondaryHex.toInt(), (alpha * 255f).toInt()),
+                    ColorUtils.setAlphaComponent(style.accentHex.toInt(), (safeAlpha * 255f).toInt().coerceIn(0, 255)),
+                    ColorUtils.setAlphaComponent(style.secondaryHex.toInt(), (safeAlpha * 255f).toInt().coerceIn(0, 255)),
                     Shader.TileMode.CLAMP
                 )
             }
@@ -1030,22 +1031,22 @@ class ProductVideoRenderer(
         }
 
         val textEnter = easeOutCubic((sceneProgress * 3.8f).coerceIn(0f, 1f))
-        val combinedTextAlpha = (alpha * textEnter * 255f).toInt().coerceIn(0, 255)
+        val combinedTextAlpha = (safeAlpha * textEnter * 255f).toInt().coerceIn(0, 255)
 
-        // Signature Reference-Video Top Header on Scene 1 / Unboxing in Portrait Haul Mode
+        // Signature Full-Screen Top Header on Scene 1 / Unboxing in Portrait Mode
         if (isUnboxingIntro && isPortrait) {
             val headerW = (w * 0.88f).toInt().coerceAtLeast(10)
             val headerLeft = w * 0.06f
-            val headerTop = h * 0.082f + (1f - textEnter) * h * 0.015f
+            val headerTop = h * 0.145f + (1f - textEnter) * h * 0.015f
             val headText = scene.headline.ifBlank { "Top Picks" }
 
             val headPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 typeface = displayTypeface
-                textSize = minDim * 0.095f
-                color = ColorUtils.setAlphaComponent(style.textHex.toInt(), combinedTextAlpha)
+                textSize = minDim * 0.088f
+                color = ColorUtils.setAlphaComponent(Color.WHITE, combinedTextAlpha)
                 setShadowLayer(
-                    10f, 0f, 4f,
-                    ColorUtils.setAlphaComponent(if (style.isLight) Color.WHITE else Color.BLACK, (combinedTextAlpha * 0.72f).toInt())
+                    12f, 0f, 4f,
+                    ColorUtils.setAlphaComponent(Color.BLACK, (combinedTextAlpha * 0.80f).toInt().coerceIn(0, 255))
                 )
             }
             val headLayout = StaticLayout.Builder
@@ -1083,31 +1084,33 @@ class ProductVideoRenderer(
                 canvas.restore()
             }
 
-            // Bottom subtle combo / offer pill below unboxing card
+            // Bottom subtle combo / offer pill cleanly inside full-screen bottom safe zone
             if (scene.badge.isNotBlank() || priceOffer.isNotBlank()) {
                 val bottomTag = listOf(scene.badge, priceOffer).filter { it.isNotBlank() }.joinToString(" • ")
                 val tagPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                     typeface = displayTypeface
-                    textSize = minDim * 0.046f
-                    color = ColorUtils.setAlphaComponent(style.textHex.toInt(), combinedTextAlpha)
+                    textSize = minDim * 0.044f
+                    color = ColorUtils.setAlphaComponent(Color.WHITE, combinedTextAlpha)
                 }
                 val tw = tagPaint.measureText(bottomTag)
                 val padX = minDim * 0.065f
                 val padY = minDim * 0.024f
-                val btnW = min(w * 0.86f, tw + padX * 2f)
+                val btnW = min(w * 0.88f, tw + padX * 2f)
                 val btnH = tagPaint.textSize + padY * 2f
-                val btnTop = cardRect.bottom + minDim * 0.042f
+                val btnTop = h * 0.835f
                 val btnRect = RectF((w - btnW) * 0.5f, btnTop, (w + btnW) * 0.5f, btnTop + btnH)
                 val btnBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = ColorUtils.setAlphaComponent(
-                        if (style.isLight) Color.WHITE else style.cardHex.toInt(),
-                        (combinedTextAlpha * 0.94f).toInt()
+                    shader = LinearGradient(
+                        btnRect.left, btnRect.top, btnRect.right, btnRect.bottom,
+                        ColorUtils.setAlphaComponent(style.accentHex.toInt(), (combinedTextAlpha * 0.92f).toInt().coerceIn(0, 255)),
+                        ColorUtils.setAlphaComponent(style.secondaryHex.toInt(), (combinedTextAlpha * 0.92f).toInt().coerceIn(0, 255)),
+                        Shader.TileMode.CLAMP
                     )
                 }
                 val btnStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     this.style = Paint.Style.STROKE
                     strokeWidth = 3f
-                    color = ColorUtils.setAlphaComponent(style.accentHex.toInt(), combinedTextAlpha)
+                    color = ColorUtils.setAlphaComponent(Color.WHITE, (combinedTextAlpha * 0.85f).toInt().coerceIn(0, 255))
                 }
                 canvas.drawRoundRect(btnRect, btnH * 0.5f, btnH * 0.5f, btnBg)
                 canvas.drawRoundRect(btnRect, btnH * 0.5f, btnH * 0.5f, btnStroke)
@@ -1125,19 +1128,19 @@ class ProductVideoRenderer(
         val alignment: Layout.Alignment
 
         if (isPortrait) {
-            textAreaLeft = w * 0.08f
-            textAreaTop = (if (isHaulMode) cardRect.bottom + minDim * 0.038f else h * 0.665f) + (1f - textEnter) * h * 0.03f
-            textAreaWidth = w * 0.84f
+            textAreaLeft = w * 0.07f
+            textAreaTop = h * 0.725f + (1f - textEnter) * h * 0.03f
+            textAreaWidth = w * 0.86f
             alignment = Layout.Alignment.ALIGN_CENTER
         } else if (isSquare) {
-            textAreaLeft = w * 0.08f
-            textAreaTop = cardRect.bottom + minDim * 0.032f + (1f - textEnter) * h * 0.025f
-            textAreaWidth = w * 0.84f
+            textAreaLeft = w * 0.07f
+            textAreaTop = h * 0.695f + (1f - textEnter) * h * 0.025f
+            textAreaWidth = w * 0.86f
             alignment = Layout.Alignment.ALIGN_CENTER
         } else {
-            textAreaLeft = w * 0.585f
-            textAreaTop = h * 0.25f + (1f - textEnter) * h * 0.04f
-            textAreaWidth = w * 0.355f
+            textAreaLeft = w * 0.56f
+            textAreaTop = h * 0.28f + (1f - textEnter) * h * 0.04f
+            textAreaWidth = w * 0.39f
             alignment = Layout.Alignment.ALIGN_NORMAL
         }
 
@@ -1149,12 +1152,13 @@ class ProductVideoRenderer(
             val headlinePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 typeface = displayTypeface
                 textSize = when {
-                    isHaulMode && isPortrait -> minDim * 0.062f
-                    isPortrait -> minDim * 0.072f
+                    isHaulMode && isPortrait -> minDim * 0.064f
+                    isPortrait -> minDim * 0.070f
                     isSquare -> minDim * 0.062f
                     else -> minDim * 0.074f
                 }
-                color = ColorUtils.setAlphaComponent(style.textHex.toInt(), combinedTextAlpha)
+                color = ColorUtils.setAlphaComponent(Color.WHITE, combinedTextAlpha)
+                setShadowLayer(8f, 0f, 3f, ColorUtils.setAlphaComponent(Color.BLACK, (combinedTextAlpha * 0.72f).toInt().coerceIn(0, 255)))
             }
             val headlineLayout = StaticLayout.Builder
                 .obtain(headlineText, 0, headlineText.length, headlinePaint, textAreaWidth.toInt().coerceAtLeast(10))
@@ -1166,14 +1170,14 @@ class ProductVideoRenderer(
             canvas.translate(textAreaLeft, cursorY)
             headlineLayout.draw(canvas)
             canvas.restore()
-            cursorY += headlineLayout.height + minDim * 0.016f
+            cursorY += headlineLayout.height + minDim * 0.014f
 
             if (scene.subtitle.isNotBlank()) {
                 val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                     typeface = bodyTypeface
                     textSize = if (isPortrait) minDim * 0.039f else minDim * 0.036f
-                    val baseSub = if (style.isLight) Color.rgb(66, 52, 48) else Color.rgb(212, 220, 236)
-                    color = ColorUtils.setAlphaComponent(baseSub, combinedTextAlpha)
+                    color = ColorUtils.setAlphaComponent(Color.rgb(238, 242, 248), combinedTextAlpha)
+                    setShadowLayer(6f, 0f, 2f, ColorUtils.setAlphaComponent(Color.BLACK, (combinedTextAlpha * 0.65f).toInt().coerceIn(0, 255)))
                 }
                 val subLayout = StaticLayout.Builder
                     .obtain(scene.subtitle, 0, scene.subtitle.length, subPaint, textAreaWidth.toInt().coerceAtLeast(10))
@@ -1185,7 +1189,7 @@ class ProductVideoRenderer(
                 canvas.translate(textAreaLeft, cursorY)
                 subLayout.draw(canvas)
                 canvas.restore()
-                cursorY += subLayout.height + minDim * 0.026f
+                cursorY += subLayout.height + minDim * 0.024f
             }
         }
 
@@ -1206,7 +1210,7 @@ class ProductVideoRenderer(
                 val padY = minDim * 0.034f
                 val stickerW = min(w * 0.88f, tw + padX * 2f)
                 val stickerH = ctaPaint.textSize + padY * 2f
-                val stickerTop = cardRect.bottom - stickerH * 0.62f
+                val stickerTop = h * 0.72f
                 val stickerRect = RectF((w - stickerW) * 0.5f, stickerTop, (w + stickerW) * 0.5f, stickerTop + stickerH)
 
                 canvas.save()
@@ -1252,31 +1256,33 @@ class ProductVideoRenderer(
                 }
                 canvas.restore()
 
-                // Price & subtitle cleanly below sticker
-                var belowY = stickerRect.bottom + minDim * 0.055f
+                // Price & subtitle cleanly below sticker over the dark bottom scrim
+                var belowY = stickerRect.bottom + minDim * 0.042f
                 if (priceOffer.isNotBlank()) {
                     val pricePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                         typeface = displayTypeface
                         textSize = minDim * 0.052f
-                        color = ColorUtils.setAlphaComponent(style.accentHex.toInt(), combinedTextAlpha)
+                        color = ColorUtils.setAlphaComponent(Color.rgb(255, 224, 120), combinedTextAlpha)
+                        setShadowLayer(8f, 0f, 3f, ColorUtils.setAlphaComponent(Color.BLACK, (combinedTextAlpha * 0.72f).toInt().coerceIn(0, 255)))
                     }
                     val pw = pricePaint.measureText(priceOffer)
                     canvas.drawText(priceOffer, (w - pw) * 0.5f, belowY + pricePaint.textSize * 0.7f, pricePaint)
-                    belowY += pricePaint.textSize + minDim * 0.022f
+                    belowY += pricePaint.textSize + minDim * 0.018f
                 }
                 if (scene.headline.isNotBlank()) {
                     val hPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                         typeface = bodyTypeface
                         textSize = minDim * 0.040f
-                        color = ColorUtils.setAlphaComponent(style.textHex.toInt(), combinedTextAlpha)
+                        color = ColorUtils.setAlphaComponent(Color.WHITE, combinedTextAlpha)
+                        setShadowLayer(6f, 0f, 2f, ColorUtils.setAlphaComponent(Color.BLACK, (combinedTextAlpha * 0.72f).toInt().coerceIn(0, 255)))
                     }
                     val hLayout = StaticLayout.Builder
-                        .obtain(scene.headline, 0, scene.headline.length, hPaint, (w * 0.84f).toInt().coerceAtLeast(10))
+                        .obtain(scene.headline, 0, scene.headline.length, hPaint, (w * 0.86f).toInt().coerceAtLeast(10))
                         .setAlignment(Layout.Alignment.ALIGN_CENTER)
                         .setMaxLines(2)
                         .build()
                     canvas.save()
-                    canvas.translate(w * 0.08f, belowY)
+                    canvas.translate(w * 0.07f, belowY)
                     hLayout.draw(canvas)
                     canvas.restore()
                 }

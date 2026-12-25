@@ -20,6 +20,20 @@ enum class TargetAudience(val label: String, val shortLabel: String, val promptL
     }
 }
 
+enum class ProductKind(val apiKey: String, val label: String, val shortLabel: String) {
+    AUTO("auto", "Auto Detect", "Auto"),
+    DRESS_GARMENT("dress_garment", "Dress / Apparel", "Dress"),
+    SHOES_FOOTWEAR("shoes_footwear", "Shoes / Footwear", "Shoes"),
+    ELECTRONICS_GADGET("electronics_gadget", "Electronics / Gadget", "Gadget"),
+    ACCESSORY_BEAUTY("accessory_beauty", "Accessory / Beauty", "Accessory"),
+    GENERAL_PRODUCT("general_product", "General Product", "Product");
+
+    companion object {
+        fun fromKey(key: String?): ProductKind =
+            entries.firstOrNull { it.apiKey.equals(key?.trim(), ignoreCase = true) } ?: AUTO
+    }
+}
+
 enum class VoicePersona(val label: String, val shortLabel: String, val geminiVoiceName: String?) {
     AUTO("Auto (Match Gender)", "Auto", null),
     MALE("Male Advisor", "Male Voice", "Charon"),
@@ -270,6 +284,7 @@ data class VideoProject(
     val musicVolume: Float = 0.72f,
     val language: ScriptLanguage = ScriptLanguage.AUTO,
     val audience: TargetAudience = TargetAudience.AUTO,
+    val productKind: ProductKind = ProductKind.AUTO,
     val voicePersona: VoicePersona = VoicePersona.AUTO,
     val voiceoverEnabled: Boolean = true,
     val template: VideoTemplate = VideoTemplate.HAUL_REVIEW,
@@ -295,6 +310,7 @@ data class VideoProject(
         put("musicVolume", musicVolume.toDouble())
         put("language", language.name)
         put("audience", audience.name)
+        put("productKind", productKind.name)
         put("voicePersona", voicePersona.name)
         put("voiceoverEnabled", voiceoverEnabled)
         put("template", template.name)
@@ -342,6 +358,8 @@ data class VideoProject(
                     ?: ScriptLanguage.AUTO,
                 audience = TargetAudience.entries.firstOrNull { it.name == obj.optString("audience") }
                     ?: TargetAudience.AUTO,
+                productKind = ProductKind.entries.firstOrNull { it.name == obj.optString("productKind") }
+                    ?: ProductKind.AUTO,
                 voicePersona = VoicePersona.entries.firstOrNull { it.name == obj.optString("voicePersona") }
                     ?: VoicePersona.AUTO,
                 voiceoverEnabled = obj.optBoolean("voiceoverEnabled", true),

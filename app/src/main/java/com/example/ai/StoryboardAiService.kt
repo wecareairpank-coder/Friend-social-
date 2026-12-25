@@ -3,6 +3,7 @@ package com.example.ai
 import android.graphics.Bitmap
 import android.util.Log
 import com.example.data.MotionType
+import com.example.data.ProductKind
 import com.example.data.SceneVisualRole
 import com.example.data.ScriptLanguage
 import com.example.data.TargetAudience
@@ -49,6 +50,7 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 data class GeneratedStoryboard(
     val title: String,
     val detectedAudience: TargetAudience,
+    val detectedProductKind: ProductKind,
     val scenes: List<VideoScene>
 )
 
@@ -59,19 +61,23 @@ class StoryboardAiService {
             "videoTitle" to Schema.string(description = "Short punchy campaign title (max 6 words)"),
             "detectedAudience" to Schema.enumeration(
                 values = listOf("men", "women", "unisex_product"),
-                description = "Inspect the attached photo directly: 'men' for men's/gents clothing & items, 'women' for women's/ladies clothing & items, 'unisex_product' for general gadgets/accessories/unisex items"
+                description = "Inspect the attached photo directly: 'men' for men's/gents clothing, shoes & items, 'women' for women's/ladies clothing, shoes & items, 'unisex_product' for general gadgets/electronics/unisex items"
+            ),
+            "detectedProductKind" to Schema.enumeration(
+                values = listOf("dress_garment", "shoes_footwear", "electronics_gadget", "accessory_beauty", "general_product"),
+                description = "Inspect the attached photo carefully: 'dress_garment' for clothing/jacket/shirt/kurti/panjabi/dress, 'shoes_footwear' for sneakers/shoes/heels/sandals/boots, 'electronics_gadget' for earbuds/watch/appliance/phone/lamp/speaker/trimmer/tech, 'accessory_beauty' for bag/perfume/sunglasses/skincare/jewelry, 'general_product' for anything else"
             ),
             "scenes" to Schema.array(
                 description = "5 to 6 sequential promotional review video scenes totaling the exact target duration",
                 items = Schema.obj(
                     properties = mapOf(
-                        "durationSec" to Schema.integer(description = "Scene length in seconds (3 to 7)"),
+                        "durationSec" to Schema.integer(description = "Scene length in seconds (4 to 8)"),
                         "headline" to Schema.string(description = "Short bold on-screen headline (2 to 6 words)"),
-                        "subtitle" to Schema.string(description = "Concise supporting caption (max 12 words)"),
+                        "subtitle" to Schema.string(description = "Clear supporting detail line (max 14 words)"),
                         "badge" to Schema.string(description = "Short promo pill tag like NEW, HOT DEAL, SMOOTH FIT, TOP PICK (max 2 words, or empty string)"),
-                        "pinLabel" to Schema.string(description = "Very short 1-3 word callout pointer label for pin_point scenes (e.g. 'Soft Fabric', 'Clean Stitch', 'Slim Fit', 'Premium Finish')"),
-                        "narration" to Schema.string(description = "Natural first-person spoken advisor line (10-18 words) in the user's selected language & script covering the user's details"),
-                        "spokenScript" to Schema.string(description = "Same exact spoken line optimized for natural TTS pronunciation (if language is Banglish, write it in natural বাংলা script so pronunciation is perfect; otherwise identical to narration)"),
+                        "pinLabel" to Schema.string(description = "Very short 1-3 word callout pointer label for pin_point scenes (e.g. 'Soft Fabric', 'Grip Sole', 'Fast Charge', 'Clean Stitch')"),
+                        "narration" to Schema.string(description = "Detailed, warm, helpful first-person spoken advisor explanation (16-24 words, 2 crisp natural sentences) in the user's selected language covering EVERY detail the user wrote"),
+                        "spokenScript" to Schema.string(description = "Same exact spoken explanation optimized for natural TTS pronunciation (if language is Banglish, write it in natural বাংলা script so pronunciation is perfect; otherwise identical to narration)"),
                         "motion" to Schema.enumeration(
                             values = listOf("pin_point", "shake_reveal", "smooth_glide", "try_on_zoom", "zoom_in", "zoom_out", "pan_left", "pan_right", "float_up", "ken_burns"),
                             description = "Dynamic showcase animation applied to the product photo"
@@ -83,7 +89,7 @@ class StoryboardAiService {
                         "photoIndex" to Schema.integer(description = "Zero-based index of which uploaded product photo fits this scene best"),
                         "visualRole" to Schema.enumeration(
                             values = listOf("unboxing", "piece_showcase", "try_on", "close_up", "cta_outro", "standard"),
-                            description = "Visual framing role for this scene in a fashion haul review or promo reel"
+                            description = "Visual framing role for this scene in a full-screen human review reel"
                         )
                     )
                 )
@@ -93,13 +99,16 @@ class StoryboardAiService {
 
     private val systemPrompt = content {
         text(
-            "You are an elite short-form fashion & product review reel director creating 20-30 second speaking review videos for Reels, TikTok, and YouTube Shorts. " +
-                "First, inspect the attached product photo(s) carefully to identify whether the item is MEN'S (gents), WOMEN'S (ladies), or a GENERAL UNISEX PRODUCT. " +
-                "Set detectedAudience accurately ('men', 'women', or 'unisex_product'). " +
-                "Write the narration & spokenScript as a REAL FIRST-PERSON ADVISOR matching that gender: if it's men's clothing, write like a stylish, trustworthy young man giving honest advice about the dress; if it's women's clothing, write like a friendly, stylish woman giving honest advice. " +
-                "Include EVERY detail the user wrote (fabric, fit, price, offer, comfort, delivery, etc.) truthfully — never invent false claims. " +
-                "Keep every spoken line concise enough to speak naturally in 3-6 seconds (about 10-16 words per scene). " +
-                "Vary the dynamic visual motion across scenes: use 'shake_reveal' (shaking/wiggling the dress to grab attention), 'pin_point' (pointing to a feature with pinLabel), 'smooth_glide' (smooth silk light sheen showcasing softness/quality), and 'try_on_zoom' (wear/fit look spotlight)."
+            "You are an elite short-form product & fashion review reel director creating full-screen 25-35 second speaking review videos for Reels, TikTok, and YouTube Shorts. " +
+                "First, inspect the attached product photo(s) carefully to identify: " +
+                "(1) detectedAudience ('men', 'women', or 'unisex_product') and " +
+                "(2) detectedProductKind ('dress_garment', 'shoes_footwear', 'electronics_gadget', 'accessory_beauty', or 'general_product'). " +
+                "Write the narration & spokenScript as a REAL, HELPFUL, TRUSTED FIRST-PERSON HUMAN ADVISOR matching that gender: " +
+                "if it's men's clothing/shoes, sound like a confident stylish young man explaining why it looks and feels great; " +
+                "if it's women's clothing/shoes, sound like a warm stylish young woman reviewing it honestly; " +
+                "if it's electronics/gadgets, clearly explain real-life use, build quality, key features, and why it's worth buying. " +
+                "EXPLAIN THOROUGHLY — never write vague 6-word lines! Write 2 crisp natural sentences (16-24 words per scene) explaining exact details visible in the photo PLUS every single detail the user wrote (fabric/sole/battery/specs, comfort, sizing/fit or usage tips, occasion, price, offer, delivery, warranty). Never invent false technical specs. " +
+                "Vary dynamic motion across scenes: 'shake_reveal' (attention-grabbing sway), 'pin_point' (with crisp pinLabel), 'smooth_glide' (silky light sheen showing smooth finish), and 'try_on_zoom' (human wearing/using spotlight)."
         )
     }
 
@@ -166,14 +175,20 @@ class StoryboardAiService {
         language: ScriptLanguage,
         productBitmaps: List<Bitmap>,
         audience: TargetAudience = TargetAudience.AUTO,
+        productKind: ProductKind = ProductKind.AUTO,
         template: VideoTemplate = VideoTemplate.HAUL_REVIEW
     ): GeneratedStoryboard {
         val photoCount = productBitmaps.size.coerceAtLeast(1)
         val sceneCount = if (targetDurationSec >= 28) 6 else 5
         val audienceInstruction = if (audience == TargetAudience.AUTO) {
-            "AUTO-DETECT from the attached photo whether this is Men's/Gents fashion ('men'), Women's/Ladies fashion ('women'), or a general unisex product ('unisex_product'). Set detectedAudience accurately."
+            "AUTO-DETECT from the attached photo whether this is Men's/Gents ('men'), Women's/Ladies ('women'), or a general unisex product ('unisex_product'). Set detectedAudience accurately."
         } else {
             "Target Category / Audience requested by user: ${audience.promptLabel}. Set detectedAudience accordingly."
+        }
+        val kindInstruction = if (productKind == ProductKind.AUTO) {
+            "AUTO-DETECT product kind from the photo: 'dress_garment', 'shoes_footwear', 'electronics_gadget', 'accessory_beauty', or 'general_product'. Set detectedProductKind accurately."
+        } else {
+            "Product Kind selected by user: ${productKind.label} ('${productKind.apiKey}'). Set detectedProductKind to '${productKind.apiKey}'."
         }
         val promptContent = content {
             productBitmaps.take(3).forEach { bmp ->
@@ -181,38 +196,39 @@ class StoryboardAiService {
             }
             text(
                 buildString {
-                    appendLine("Create a $sceneCount-scene ${template.label} speaking review video storyboard totaling EXACTLY $targetDurationSec seconds.")
+                    appendLine("Create a $sceneCount-scene ${template.label} full-screen speaking review video storyboard totaling EXACTLY $targetDurationSec seconds.")
                     appendLine(audienceInstruction)
+                    appendLine(kindInstruction)
                     appendLine("Number of uploaded product photos available: $photoCount (use photoIndex from 0 to ${photoCount - 1}).")
-                    appendLine("Product / Dress Name: ${productName.ifBlank { "Detect from photo" }}")
-                    appendLine("User Instructions / Script Details (MUST be covered faithfully in narration!): ${userPrompt.trim()}")
+                    appendLine("Product / Dress / Shoe / Gadget Name: ${productName.ifBlank { "Detect from photo" }}")
+                    appendLine("User Instructions / Script Details (MUST be thoroughly explained in narration!): ${userPrompt.trim()}")
                     if (priceOffer.isNotBlank()) appendLine("Price / Special Offer: ${priceOffer.trim()}")
                     if (ctaText.isNotBlank()) appendLine("Preferred Call-To-Action: ${ctaText.trim()}")
                     appendLine("Visual Style: ${style.label}")
                     appendLine("Language Rule: ${language.promptDirective}")
-                    appendLine("IMPORTANT Voiceover Rule:")
-                    appendLine("- Every scene MUST have a natural, spoken first-person advisor 'narration' (10-16 words) that directly advises the buyer about the dress/product using EVERY point the user wrote.")
-                    appendLine("- If language is Banglish, write 'narration' in Banglish and write 'spokenScript' in natural বাংলা script so the voiceover sounds native and clear.")
+                    appendLine("IMPORTANT Detailed Explanation & Voiceover Rule:")
+                    appendLine("- Every scene MUST have a rich, clear, helpful first-person advisor 'narration' (16-24 words, 2 natural sentences) explaining the product honestly — cover material/build/features, real-life comfort or performance, how/where to wear or use it, and every single point the user wrote.")
+                    appendLine("- If language is Banglish, write 'narration' in Banglish and write 'spokenScript' in natural বাংলা script so the voiceover pronunciation is crisp and native.")
                     appendLine("- For all other languages, set 'spokenScript' equal to 'narration'.")
-                    appendLine("- Give EVERY 'pin_point' scene a crisp 1-3 word 'pinLabel' pointing at the key part of the dress/product (e.g. 'Soft Fabric', 'Premium Collar', 'Clean Stitch', 'Smooth Finish').")
+                    appendLine("- Give EVERY 'pin_point' scene a crisp 1-3 word 'pinLabel' pointing at the exact key feature (e.g. 'Soft Fabric', 'Grip Sole', 'Premium Zipper', 'Smart Control', 'Smooth Finish').")
                     appendLine("Sequence Requirements:")
                     if (template == VideoTemplate.HAUL_REVIEW) {
-                        appendLine("  • Scene 1 (visualRole=\"unboxing\", motion=\"shake_reveal\"): Attention-grabbing reveal shaking/swaying the dress/product smoothly with a stylish top header title.")
-                        appendLine("  • Scene 2 (visualRole=\"piece_showcase\", motion=\"pin_point\"): Pin-pointer callout highlighting the main dress/shirt feature, print, or collar with a concise pinLabel.")
+                        appendLine("  • Scene 1 (visualRole=\"unboxing\", motion=\"shake_reveal\"): Punchy hook & first-look reveal naming the item, color & why it stands out.")
+                        appendLine("  • Scene 2 (visualRole=\"piece_showcase\", motion=\"pin_point\"): Pin-pointer callout deeply explaining material/build/key design features.")
                         if (sceneCount >= 6) {
-                            appendLine("  • Scene 3 (visualRole=\"piece_showcase\", motion=\"shake_reveal\"): Alternate showcase sway highlighting fit, comfort, or second piece.")
-                            appendLine("  • Scene 4 (visualRole=\"close_up\", motion=\"smooth_glide\"): Smooth light sheen glide across the fabric showing softness, smoothness & finish.")
-                            appendLine("  • Scene 5 (visualRole=\"try_on\", motion=\"try_on_zoom\"): Wear/fit advisor spotlight showing how great it looks worn.")
-                            appendLine("  • Scene 6 (visualRole=\"cta_outro\", motion=\"smooth_glide\"): Honest final advice, price/offer highlight if provided, and CTA ('${ctaText.ifBlank { "Follow & Comment 'Link'" }}').")
+                            appendLine("  • Scene 3 (visualRole=\"piece_showcase\", motion=\"shake_reveal\"): Highlight fit, comfort, stitching/sole/controls & real quality.")
+                            appendLine("  • Scene 4 (visualRole=\"close_up\", motion=\"smooth_glide\"): Smooth light sheen close-up describing texture, durability & finish.")
+                            appendLine("  • Scene 5 (visualRole=\"try_on\", motion=\"try_on_zoom\"): Real human wearing/using advisor advice — styling tip, occasion, or daily use value.")
+                            appendLine("  • Scene 6 (visualRole=\"cta_outro\", motion=\"smooth_glide\"): Honest final recommendation, exact price/offer/delivery/warranty, and CTA ('${ctaText.ifBlank { "Follow & Comment 'Link'" }}').")
                         } else {
-                            appendLine("  • Scene 3 (visualRole=\"close_up\", motion=\"smooth_glide\"): Smooth light sheen glide across the fabric showing softness, smoothness & finish.")
-                            appendLine("  • Scene 4 (visualRole=\"try_on\", motion=\"try_on_zoom\"): Wear/fit advisor spotlight showing how great it looks worn.")
-                            appendLine("  • Scene 5 (visualRole=\"cta_outro\", motion=\"pin_point\"): Honest final advice, price/offer highlight if provided, and CTA ('${ctaText.ifBlank { "Follow & Comment 'Link'" }}').")
+                            appendLine("  • Scene 3 (visualRole=\"close_up\", motion=\"smooth_glide\"): Smooth light sheen close-up describing texture, comfort, build & finish.")
+                            appendLine("  • Scene 4 (visualRole=\"try_on\", motion=\"try_on_zoom\"): Real human wearing/using advisor advice — styling/usage tip, who it's best for & real look.")
+                            appendLine("  • Scene 5 (visualRole=\"cta_outro\", motion=\"pin_point\"): Honest final recommendation, exact price/offer/delivery/warranty, and CTA ('${ctaText.ifBlank { "Follow & Comment 'Link'" }}').")
                         }
                     } else {
-                        appendLine("- Scene 1 (motion=\"shake_reveal\"): Punchy attention-grabbing hook.")
-                        appendLine("- Middle scenes: Mix 'pin_point' (with pinLabel), 'smooth_glide', and 'try_on_zoom' highlighting every detail the user wrote.")
-                        appendLine("- Final scene (visualRole=\"cta_outro\", motion=\"smooth_glide\"): Highlight the offer (if provided) and the CTA.")
+                        appendLine("- Scene 1 (motion=\"shake_reveal\"): Strong hook introducing the product & why people love it.")
+                        appendLine("- Middle scenes: Mix 'pin_point' (with pinLabel), 'smooth_glide', and 'try_on_zoom' thoroughly explaining every feature, comfort/performance, and real usage.")
+                        appendLine("- Final scene (visualRole=\"cta_outro\", motion=\"smooth_glide\"): Recap value, exact price/offer, and strong CTA.")
                     }
                     appendLine("- Total of all durationSec values must equal $targetDurationSec seconds.")
                 }
@@ -241,9 +257,15 @@ class StoryboardAiService {
         } else {
             audience
         }
+        val detectedProductKind = if (productKind == ProductKind.AUTO) {
+            val parsed = ProductKind.fromKey(root.optString("detectedProductKind"))
+            if (parsed == ProductKind.AUTO) ProductKind.GENERAL_PRODUCT else parsed
+        } else {
+            productKind
+        }
         val title = root.optString("videoTitle").ifBlank {
             productName.ifBlank {
-                if (template == VideoTemplate.HAUL_REVIEW) "${detectedAudience.shortLabel} Haul Review" else "Product Promo Video"
+                if (template == VideoTemplate.HAUL_REVIEW) "${detectedAudience.shortLabel} ${detectedProductKind.shortLabel} Review" else "Product Promo Video"
             }
         }
         val scenesArray = root.getJSONArray("scenes")
@@ -288,7 +310,12 @@ class StoryboardAiService {
         }
 
         val normalized = normalizeDurations(rawScenes, targetDurationSec)
-        return GeneratedStoryboard(title = title, detectedAudience = detectedAudience, scenes = normalized)
+        return GeneratedStoryboard(
+            title = title,
+            detectedAudience = detectedAudience,
+            detectedProductKind = detectedProductKind,
+            scenes = normalized
+        )
     }
 
     private fun normalizeDurations(scenes: List<VideoScene>, targetTotal: Int): List<VideoScene> {

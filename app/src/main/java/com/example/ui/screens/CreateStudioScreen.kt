@@ -74,6 +74,7 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.appcheck.getActiveDebugToken
 import com.example.data.MusicMood
+import com.example.data.ProductKind
 import com.example.data.ScriptLanguage
 import com.example.data.TargetAudience
 import com.example.data.VideoAspectRatio
@@ -98,6 +99,7 @@ fun CreateStudioScreen(
     onAddPhotos: (List<android.net.Uri>) -> Unit,
     onRemovePhoto: (Int) -> Unit,
     onAudienceChange: (TargetAudience) -> Unit,
+    onProductKindChange: (ProductKind) -> Unit,
     onVoicePersonaChange: (VoicePersona) -> Unit,
     onVoiceoverEnabledChange: (Boolean) -> Unit,
     onTemplateChange: (VideoTemplate) -> Unit,
@@ -197,7 +199,7 @@ fun CreateStudioScreen(
                             color = Color.White
                         )
                         Text(
-                            text = "Upload 1 plain photo — AI auto-detects Men/Women, pins & shakes the item, and speaks in a matching voice.",
+                            text = "Full-screen reels for dress, shoes & electronics — with human demo frames, smart animations, and detailed male/female voiceover.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color.White.copy(alpha = 0.85f)
                         )
@@ -283,6 +285,40 @@ fun CreateStudioScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = "Item Type (For Human Wearing / Using Demo)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        ProductKind.entries.forEach { kind ->
+                            val selected = draft.productKind == kind
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onProductKindChange(kind) },
+                                label = {
+                                    Text(
+                                        text = kind.shortLabel,
+                                        maxLines = 1,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = CoralFlame.copy(alpha = 0.22f),
+                                    selectedLabelColor = CoralFlame
+                                ),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("product_kind_${kind.name.lowercase()}")
+                            )
                         }
                     }
 
@@ -470,11 +506,16 @@ fun CreateStudioScreen(
                         label = { Text("Dress / Product Name (optional)") },
                         placeholder = {
                             Text(
-                                when (draft.audience) {
-                                    TargetAudience.AUTO -> "e.g. Cotton Panjabi / Kurti Set / Product"
-                                    TargetAudience.WOMEN -> "e.g. Floral Top & Palazzo Set"
-                                    TargetAudience.MEN -> "e.g. Premium Cotton Panjabi / Shirt"
-                                    TargetAudience.UNISEX_PRODUCT -> "e.g. Wireless Earbuds Combo"
+                                when (draft.productKind) {
+                                    ProductKind.SHOES_FOOTWEAR -> "e.g. Lightweight Running Sneakers"
+                                    ProductKind.ELECTRONICS_GADGET -> "e.g. Wireless Earbuds / Smart Watch"
+                                    ProductKind.ACCESSORY_BEAUTY -> "e.g. Leather Watch / Skincare Serum"
+                                    else -> when (draft.audience) {
+                                        TargetAudience.AUTO -> "e.g. Cotton Panjabi / Kurti / Shoes / Earbuds"
+                                        TargetAudience.WOMEN -> "e.g. Floral Top & Palazzo Set"
+                                        TargetAudience.MEN -> "e.g. Premium Cotton Panjabi / Shirt"
+                                        TargetAudience.UNISEX_PRODUCT -> "e.g. Wireless Earbuds Combo"
+                                    }
                                 }
                             )
                         },
@@ -491,14 +532,19 @@ fun CreateStudioScreen(
                     OutlinedTextField(
                         value = draft.userPrompt,
                         onValueChange = onPromptChange,
-                        label = { Text("Write details, fabric, fit & offer *") },
+                        label = { Text("Write details, fabric, specs, fit & offer *") },
                         placeholder = {
                             Text(
-                                when (draft.audience) {
-                                    TargetAudience.AUTO -> "e.g. Soft fabric, comfortable fitting, price 890 taka, cash on delivery…"
-                                    TargetAudience.WOMEN -> "e.g. Soft georgette top with flared white palazzo, comfortable party wear, under 700, cash on delivery…"
-                                    TargetAudience.MEN -> "e.g. Slim fit breathable linen shirt, wrinkle-free fabric, everyday & office look, size M-XXL…"
-                                    TargetAudience.UNISEX_PRODUCT -> "e.g. Lightweight combo pack, waterproof, 1 year warranty, today only 30% discount…"
+                                when (draft.productKind) {
+                                    ProductKind.SHOES_FOOTWEAR -> "e.g. Breathable mesh, soft cushion sole, non-slip grip, sizes 39-44, price 1,290 taka, cash on delivery…"
+                                    ProductKind.ELECTRONICS_GADGET -> "e.g. Deep bass, 24h battery backup, fast USB-C charging, waterproof, 1 year warranty, cash on delivery…"
+                                    ProductKind.ACCESSORY_BEAUTY -> "e.g. Gentle daily formula, authentic quality, long-lasting finish, special combo offer…"
+                                    else -> when (draft.audience) {
+                                        TargetAudience.AUTO -> "e.g. Soft fabric or build quality, comfort/specs, price 890 taka, cash on delivery…"
+                                        TargetAudience.WOMEN -> "e.g. Soft georgette top with flared white palazzo, comfortable party wear, under 700, cash on delivery…"
+                                        TargetAudience.MEN -> "e.g. Slim fit breathable linen shirt, wrinkle-free fabric, everyday & office look, size M-XXL…"
+                                        TargetAudience.UNISEX_PRODUCT -> "e.g. Lightweight combo pack, waterproof, 1 year warranty, today only 30% discount…"
+                                    }
                                 }
                             )
                         },

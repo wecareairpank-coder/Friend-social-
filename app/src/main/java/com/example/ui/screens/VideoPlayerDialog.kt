@@ -87,7 +87,7 @@ fun VideoPlayerDialog(
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
     var isPlaying by remember { mutableStateOf(true) }
     var currentPosMs by remember { mutableIntStateOf(0) }
-    var totalDurMs by remember { mutableIntStateOf(project.totalSceneDurationSec * 1000) }
+    var totalDurMs by remember { mutableIntStateOf(project.targetDurationSec * 1000) }
 
     LaunchedEffect(videoViewRef, isPlaying) {
         val vv = videoViewRef ?: return@LaunchedEffect
@@ -127,7 +127,7 @@ fun VideoPlayerDialog(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${project.totalSceneDurationSec}s • ${project.aspectRatio.label} • ${project.style.label}",
+                        text = "${project.targetDurationSec}s • ${project.aspectRatio.label} • ${project.style.label}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -142,12 +142,12 @@ fun VideoPlayerDialog(
 
             Spacer(Modifier.height(12.dp))
 
-            // Video surface
+            // Full-Screen Video surface
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .background(Color.Black),
                 contentAlignment = Alignment.Center
             ) {
@@ -173,9 +173,7 @@ fun VideoPlayerDialog(
                             videoViewRef = this
                         }
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(project.aspectRatio.floatRatio)
+                    modifier = Modifier.fillMaxSize()
                 )
 
                 if (!isPlaying) {
@@ -282,7 +280,7 @@ fun VideoPlayerDialog(
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Save MP4", fontWeight = FontWeight.SemiBold)
+                    Text("Download MP4", fontWeight = FontWeight.SemiBold)
                 }
 
                 Button(
